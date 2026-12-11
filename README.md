@@ -23,6 +23,20 @@ reconciliation.
 - W4 reception access (server-issued single-use QR challenges, atomic tenant-scoped decision,
   append-only access records, minimal realtime receptionist feed, non-authoritative live pass):
   [docs/adr/0004-w4-reception-access.md](docs/adr/0004-w4-reception-access.md)
+- W5 pilot hardening (route-complete cross-tenant matrix, two-gym journey, concurrency fixes,
+  redacted structured observability and pilot metrics, retention purge, member erasure,
+  deterministic rehearsal seed, migration and backup/restore verification):
+  [docs/adr/0005-w5-pilot-hardening.md](docs/adr/0005-w5-pilot-hardening.md)
+- **Release gate** (every Phase 1 acceptance criterion → tests + manual checks):
+  [docs/release/PHASE1_RELEASE_GATE.md](docs/release/PHASE1_RELEASE_GATE.md)
+- Runbooks: [receptionist pilot](docs/runbooks/RECEPTIONIST_PILOT_RUNBOOK.md),
+  [operations](docs/runbooks/OPERATIONS.md) (setup, configuration, observability, backup/restore,
+  retention and erasure, support, incidents, openGym/AGPL/media release checklist)
+
+> **No UI and no HTTP start script yet.** The APIs are framework-agnostic handlers exercised by
+> the tests; nothing in this repository serves them to a browser, so a browser pilot is not
+> runnable from `main`. The W3 PWA shell (IndexedDB outbox, flush triggers) and an entrypoint are
+> tracked post-pilot items (see the operations runbook, section 11).
 
 ## Layout
 
@@ -38,6 +52,10 @@ src/domain/workouts.ts, workout-outbox.ts, exercise-*.ts   W3 client-safe contra
 src/server/workouts/   W3 API: openGym catalogue adapter, workout sync/reconciliation
 src/server/leads/      P1: Places API adapter, ingestion pipeline, review/opt-out/retention
 src/server/access/     W4 API: reception desks/challenges, check-in, receptionist feed, live pass
+src/server/observability.ts, ops.ts   W5 structured events/metrics/diagnostics; metrics, purge, erasure
+supabase/pilot/        W5 deterministic two-gym REHEARSAL seed (never production)
+scripts/               test runner, db:verify (migrations + backup/restore), ops CLI, P1 purge
+docs/runbooks/, docs/release/   W5 runbooks and the Phase 1 release gate
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
 tests/api/             W2/W3 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
@@ -52,6 +70,9 @@ npm ci
 npm run lint     # eslint + tsc --noEmit
 npm test         # fresh DB (docker postgres:16-alpine, or $DATABASE_URL) + all tests
 npm run db:reset # apply shim + migrations + seed only, print the connection URL
+npm run db:reset -- --rehearsal   # ...plus the W5 rehearsal gyms
+npm run db:verify                 # migration ordering + pg_dump/pg_restore round trip (also in CI)
+OPS_DATABASE_URL=... npm run ops -- metrics --gym <slug> | purge | erase --user <uuid> --ref <ticket> --confirm
 ```
 
 ## Secrets

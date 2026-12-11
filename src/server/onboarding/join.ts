@@ -81,8 +81,20 @@ export async function joinGym(pool: Pool, userId: string, request: JoinRequest):
            returning role`,
           [gymId, userId],
         );
-        if (inserted.rowCount === 0) throw new OnboardingError(409, 'join_conflict_retry');
-        outcome = 'joined';
+        if (inserted.rowCount === 0) {
+          // W5: a concurrent join by the same user (double tap, two tabs) committed
+          // first. ON CONFLICT waited for it, so a fresh READ COMMITTED snapshot sees
+          // that row: answer like a retry (idempotent) instead of a 409.
+          const raced = await c.query<{ status: MembershipStatus; role: GymRole }>(
+            `select status, role from public.gym_memberships where gym_id = $1 and user_id = $2`,
+            [gymId, userId],
+          );
+          if (raced.rows[0]?.status !== 'active') throw new OnboardingError(409, 'join_conflict_retry');
+          role = raced.rows[0].role;
+          outcome = 'already_member';
+        } else {
+          outcome = 'joined';
+        }
       } else if (current.status === 'invited') {
         // Server activation of the caller's OWN invitation (W1 contract).
         await c.query(`update public.gym_memberships set status = 'active' where id = $1`, [current.id]);
