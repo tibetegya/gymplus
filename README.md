@@ -12,6 +12,9 @@ onboarding, and explicit device registration, replacement and recovery.
 - W2 onboarding (API, join tokens, devices, contracts for W3/W4): [docs/adr/0002-w2-onboarding-join-theming-devices.md](docs/adr/0002-w2-onboarding-join-theming-devices.md)
 - openGym / AGPL / exercise-media boundary: [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md)
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- P1 sales lead pipeline (separate `sales` schema, human-reviewed, no outreach):
+  [docs/leads/P1_LEAD_PIPELINE.md](docs/leads/P1_LEAD_PIPELINE.md). **P1 is a non-blocking
+  internal track: the thin member pilot and W2–W5 do not depend on it.**
 
 ## Layout
 
@@ -20,8 +23,10 @@ supabase/migrations/   SQL schema, RLS policies, triggers (Supabase-compatible)
 supabase/seed/         reproducible two-gym fixture (+ W2 onboarding settings/themes)
 supabase/tests/        plain-Postgres shim for Supabase roles/auth (tests only)
 src/domain/            client-safe contracts (states, redaction, media inventory)
+src/domain/leads/      P1: Places allow-list, normalization, Uganda phones, scoring, review states
 src/server/            server-only code (secrets, caller context, tenant scope, audit)
 src/server/onboarding/ W2 API: auth handoff, join tokens, directory, home, devices
+src/server/leads/      P1: Places API adapter, ingestion pipeline, review/opt-out/retention
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
 tests/api/             W2 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
