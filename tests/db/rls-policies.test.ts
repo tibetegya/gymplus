@@ -56,6 +56,48 @@ describe('default deny (catalog)', () => {
     }
   });
 
+  test('test database carries Supabase-style permissive default privileges (so grant tests are meaningful)', async () => {
+    const acl = await rows<{ acl: string }>(
+      service,
+      `select d.defaclacl::text as acl from pg_default_acl d join pg_namespace n on n.oid = d.defaclnamespace
+        where n.nspname = 'public' and d.defaclobjtype = 'r'`,
+    );
+    assert.equal(acl.length, 1);
+    for (const role of ['anon', 'authenticated', 'service_role']) assert.match(acl[0]!.acl, new RegExp(`${role}=arwdDxt`));
+  });
+
+  test('service_role holds only the DML it needs: no TRUNCATE/TRIGGER/REFERENCES, audit is SELECT/INSERT only', async () => {
+    const extra = await rows<{ table_name: string; privilege_type: string }>(
+      service,
+      `select table_name, privilege_type from information_schema.role_table_grants
+        where table_schema = 'public' and grantee = 'service_role'
+          and privilege_type in ('TRUNCATE', 'TRIGGER', 'REFERENCES')`,
+    );
+    assert.deepEqual(extra, []);
+    const audit = await rows<{ privilege_type: string }>(
+      service,
+      `select privilege_type from information_schema.role_table_grants
+        where table_schema = 'public' and table_name = 'audit_events' and grantee = 'service_role' order by 1`,
+    );
+    assert.deepEqual(audit.map((r) => r.privilege_type), ['INSERT', 'SELECT']);
+  });
+
+  test('public functions are executable only by the intended roles', async () => {
+    const fns = await rows<{ fn: string; anon: boolean; authn: boolean; svc: boolean }>(
+      service,
+      `select p.proname as fn,
+              has_function_privilege('anon', p.oid, 'EXECUTE') as anon,
+              has_function_privilege('authenticated', p.oid, 'EXECUTE') as authn,
+              has_function_privilege('service_role', p.oid, 'EXECUTE') as svc
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' order by 1`,
+    );
+    assert.deepEqual(fns, [
+      { fn: 'record_audit_event', anon: false, authn: false, svc: true },
+      { fn: 'respond_to_gym_invitation', anon: false, authn: true, svc: false },
+    ]);
+  });
+
   test('no DELETE is granted to clients on any table', async () => {
     const del = await rows(
       service,
@@ -173,40 +215,27 @@ describe('USING paths', () => {
 });
 
 describe('WITH CHECK paths', () => {
-  test('admin may invite a member but not mint an owner or admin', async () => {
-    await as(user(U.adminA), async (c) => {
-      const r = await c.query(
-        `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'member', 'invited') returning id`,
-        [GYM_A, U.outsider],
-      );
-      assert.equal(r.rowCount, 1);
-    });
-    for (const role of ['owner', 'admin']) {
+  test('no client role can create a membership row (creation is server-only)', async () => {
+    for (const actor of [U.ownerA, U.adminA, U.outsider]) {
       await rejects(
-        user(U.adminA),
-        `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, $3, 'invited')`,
-        [GYM_A, U.outsider, role],
+        user(actor),
+        `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'member', 'invited')`,
+        [GYM_A, U.outsider],
         '42501',
-        RLS_VIOLATION,
+        PERMISSION_DENIED,
       );
     }
   });
 
-  test('invites must start as invited and cannot target oneself', async () => {
-    await rejects(
-      user(U.adminA),
-      `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'member', 'active')`,
-      [GYM_A, U.outsider],
-      '42501',
-      RLS_VIOLATION,
-    );
-    await rejects(
-      user(U.outsider),
-      `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'member', 'invited')`,
-      [GYM_A, U.outsider],
-      '42501',
-      RLS_VIOLATION,
-    );
+  test('owner may grant admin; admin may grant trainer (positive WITH CHECK)', async () => {
+    await as(user(U.ownerA), async (c) => {
+      const r = await c.query(`update public.gym_memberships set role = 'admin' where id = $1 returning role`, [M.staffA]);
+      assert.equal(r.rows[0]?.role, 'admin');
+    });
+    await as(user(U.adminA), async (c) => {
+      const r = await c.query(`update public.gym_memberships set role = 'trainer' where id = $1 returning role`, [M.staffA]);
+      assert.equal(r.rows[0]?.role, 'trainer');
+    });
   });
 
   test('admin UPDATE that would escalate a row to owner fails WITH CHECK', async () => {

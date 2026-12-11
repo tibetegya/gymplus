@@ -96,14 +96,16 @@ describe('cross-tenant writes are blocked', () => {
     assert.equal(after?.status, 'active');
   });
 
-  test('admin cannot invite into another gym (WITH CHECK)', async () => {
-    await rejects(
-      user(U.adminA),
-      `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'member', 'invited')`,
-      [GYM_B, U.outsider],
-      '42501',
-      RLS_VIOLATION,
-    );
+  test('admin cannot create a membership in another gym (or their own)', async () => {
+    for (const gym of [GYM_B, GYM_A]) {
+      await rejects(
+        user(U.adminA),
+        `insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'member', 'invited')`,
+        [gym, U.memberB],
+        '42501',
+        /permission denied/,
+      );
+    }
   });
 
   test('staff cannot record a transaction for another gym (WITH CHECK)', async () => {

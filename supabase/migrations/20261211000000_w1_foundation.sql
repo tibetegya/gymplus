@@ -240,7 +240,9 @@ as $$
   end
 $$;
 
--- Staff of a gym may see the profile of a person who belongs to that gym.
+-- Staff of a gym may see the profile of a person who has ACCEPTED membership of
+-- that gym (active, suspended or ended). A pending invitation never exposes the
+-- invitee's profile: consent comes first.
 create function private.can_view_profile(p_user_id uuid)
 returns boolean
 language sql stable security definer
@@ -251,6 +253,7 @@ as $$
       select 1
       from public.gym_memberships target
       where target.user_id = p_user_id
+        and target.status <> 'invited'
         and private.has_gym_role(target.gym_id, array['owner', 'admin', 'staff']::public.gym_role[])
     )
 $$;
@@ -357,10 +360,17 @@ declare
 begin
   if v_actor is not null then
     v_actor_type := 'user';
+    -- The actor's role in THIS gym, only while that membership is live.
+    -- Anyone else (outsider, ex-member, invitee) is recorded as non_member,
+    -- never as the role of the server credential that wrote the row.
     select m.role::text into v_actor_role
     from public.gym_memberships m
-    where m.user_id = v_actor and m.gym_id = p_gym_id;
-    v_actor_role := coalesce(v_actor_role, v_jwt_role, 'none');
+    where m.user_id = v_actor
+      and m.gym_id = p_gym_id
+      and m.status = 'active'
+      and m.starts_on <= current_date
+      and (m.ends_on is null or m.ends_on >= current_date);
+    v_actor_role := coalesce(v_actor_role, 'non_member');
   elsif v_jwt_role = 'service_role' then
     v_actor_type := 'service';
     v_actor_role := 'service_role';
@@ -659,31 +669,54 @@ create policy profiles_update_self on public.profiles
   using (id = (select auth.uid()))
   with check (id = (select auth.uid()));
 
--- gym_memberships: own rows, or staff+ of the same gym. Owners/admins manage
--- other people's memberships within their gym and cannot escalate.
+-- gym_memberships: own rows, or staff+ of the same gym.
+-- Membership CREATION is server-only (service role: validated join token /
+-- invitation flow, W2). An invitation is ACCEPTED only by the invitee through
+-- public.respond_to_gym_invitation(). Owners/admins manage accepted memberships
+-- of other people in their gym (role, suspend/reactivate, end) and cannot
+-- escalate, touch their own row, or touch pending invitations.
 create policy gym_memberships_select on public.gym_memberships
   for select to authenticated
   using (
     user_id = (select auth.uid())
     or private.has_gym_role(gym_id, array['owner', 'admin', 'staff']::public.gym_role[])
   );
-create policy gym_memberships_insert_admin on public.gym_memberships
-  for insert to authenticated
-  with check (
-    user_id <> (select auth.uid())
-    and status = 'invited'
-    and private.can_assign_role(gym_id, role)
-  );
 create policy gym_memberships_update_admin on public.gym_memberships
   for update to authenticated
   using (
     user_id <> (select auth.uid())
+    and status <> 'invited'
     and private.can_assign_role(gym_id, role)
   )
   with check (
     user_id <> (select auth.uid())
+    and status <> 'invited'
     and private.can_assign_role(gym_id, role)
   );
+
+-- The only client path out of 'invited': the invitee accepts (-> active) or
+-- declines (-> ended) their own invitation. Role and gym cannot be changed here.
+create function public.respond_to_gym_invitation(p_membership_id uuid, p_accept boolean)
+returns public.membership_status
+language plpgsql security definer
+set search_path = ''
+as $$
+declare
+  v_status public.membership_status;
+begin
+  update public.gym_memberships m
+     set status = case when p_accept then 'active'::public.membership_status else 'ended'::public.membership_status end,
+         ends_on = case when p_accept then m.ends_on else greatest(m.starts_on, current_date) end
+   where m.id = p_membership_id
+     and m.user_id = (select auth.uid())
+     and m.status = 'invited'
+  returning m.status into v_status;
+  if v_status is null then
+    raise exception 'no pending invitation for this user' using errcode = 'insufficient_privilege';
+  end if;
+  return v_status;
+end
+$$;
 
 -- subscriptions (entitlements): read-only to clients; server-authoritative.
 create policy subscriptions_select on public.subscriptions
@@ -737,9 +770,11 @@ create policy audit_events_select_admin on public.audit_events
 -- Privileges. Supabase grants broad defaults on public; reset them explicitly
 -- so that "no grant" and "no policy" both mean deny.
 -- -----------------------------------------------------------------------------
+-- service_role is included: Supabase's default privileges give it ALL (incl.
+-- TRUNCATE/TRIGGER/REFERENCES); it gets back only the DML it needs below.
 revoke all on public.gyms, public.profiles, public.gym_memberships, public.subscriptions,
               public.transactions, public.device_registrations, public.audit_events
-  from public, anon, authenticated;
+  from public, anon, authenticated, service_role;
 
 grant select on public.gyms to authenticated;
 grant update (name, neighborhood, theme_config) on public.gyms to authenticated;
@@ -749,7 +784,6 @@ grant insert (id, full_name, phone_e164) on public.profiles to authenticated;
 grant update (full_name, phone_e164) on public.profiles to authenticated;
 
 grant select on public.gym_memberships to authenticated;
-grant insert (gym_id, user_id, role, status, starts_on, ends_on) on public.gym_memberships to authenticated;
 grant update (role, status, ends_on) on public.gym_memberships to authenticated;
 
 grant select on public.subscriptions to authenticated;
@@ -787,3 +821,6 @@ revoke all on function public.record_audit_event(uuid, text, public.audit_result
   from public, anon, authenticated;
 grant execute on function public.record_audit_event(uuid, text, public.audit_result, text, text, uuid, jsonb, uuid)
   to service_role;
+
+revoke all on function public.respond_to_gym_invitation(uuid, boolean) from public, anon, authenticated, service_role;
+grant execute on function public.respond_to_gym_invitation(uuid, boolean) to authenticated;

@@ -82,6 +82,14 @@ export async function as<T>(caller: Caller, fn: (c: ClientBase) => Promise<T>): 
   }
 }
 
+/** Switch identity mid-transaction (e.g. seed a row as service, then probe as a user). */
+export async function switchTo(c: ClientBase, caller: Caller): Promise<void> {
+  const role = caller.kind === 'user' ? 'authenticated' : caller.kind === 'anon' ? 'anon' : 'service_role';
+  const claims = caller.kind === 'user' ? { sub: caller.userId, role } : { role };
+  await c.query(`set local role ${role}`);
+  await c.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(claims)]);
+}
+
 export async function rows<T extends Record<string, unknown> = Record<string, unknown>>(
   caller: Caller,
   sql: string,

@@ -6,6 +6,10 @@
 --   * roles anon / authenticated (no BYPASSRLS) and service_role (BYPASSRLS)
 --   * auth.uid() / auth.role() / auth.jwt() read the PostgREST `request.jwt.claims` GUC
 --   * auth.users holds identities
+--   * Supabase's permissive default privileges on schema public (ALL on new
+--     tables, sequences and functions to anon/authenticated/service_role), so
+--     the tests prove the migration's explicit REVOKEs, not the shim's absence
+--     of grants
 
 do $$
 begin
@@ -24,6 +28,10 @@ $$;
 create schema if not exists auth;
 grant usage on schema auth to anon, authenticated, service_role;
 grant usage on schema public to anon, authenticated, service_role;
+
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
 
 create table if not exists auth.users (
   id uuid primary key default gen_random_uuid(),

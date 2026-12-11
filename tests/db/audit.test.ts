@@ -90,7 +90,7 @@ describe('denied decisions are auditable through the server path', () => {
       assert.equal(e.result, 'denied');
       assert.equal(e.actor_type, 'user');
       assert.equal(e.actor_user_id, U.adminA);
-      assert.equal(e.actor_role, 'service_role', 'actor has no role in gym B; falls back to the calling role');
+      assert.equal(e.actor_role, 'non_member', 'actor has no live role in gym B; never attributed the server credential');
       assert.equal(e.gym_id, GYM_B);
     });
   });
@@ -103,6 +103,20 @@ describe('denied decisions are auditable through the server path', () => {
       '42501',
       /permission denied/,
     );
+  });
+});
+
+describe('actor_role accuracy', () => {
+  test('ended members and outsiders are recorded as non_member; live members by their gym role', async () => {
+    await as(service, async (c) => {
+      const record = async (gymId: string, actor: string) => {
+        const id = await recordAuditEvent(c, { gymId, actorUserId: actor, action: 'tenant.access_denied', result: 'denied' });
+        return (await c.query(`select actor_type, actor_role from public.audit_events where id = $1`, [id])).rows[0];
+      };
+      assert.deepEqual(await record(GYM_B, U.dual), { actor_type: 'user', actor_role: 'non_member' });
+      assert.deepEqual(await record(GYM_A, U.outsider), { actor_type: 'user', actor_role: 'non_member' });
+      assert.deepEqual(await record(GYM_A, U.staffA), { actor_type: 'user', actor_role: 'staff' });
+    });
   });
 });
 

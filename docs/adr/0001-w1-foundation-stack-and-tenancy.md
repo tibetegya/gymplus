@@ -57,15 +57,44 @@ check-in) and W5 (hardening) build on — without building those units.
 | Table | SELECT (USING) | INSERT (WITH CHECK) | UPDATE (USING + WITH CHECK) | DELETE |
 | --- | --- | --- | --- | --- |
 | gyms | active member of the gym | — (service only) | owner/admin; columns `name, neighborhood, theme_config` | — |
-| profiles | self, or owner/admin/staff of a gym the person belongs to | self | self; `full_name, phone_e164` | — |
-| gym_memberships | own rows; owner/admin/staff of the gym | owner/admin invite others as `invited`; only owners may grant owner/admin | same role rule on old and new row; never own row; `role, status, ends_on` | — |
+| profiles | self, or owner/admin/staff of a gym where the person has an **accepted** membership (not `invited`) | self | self; `full_name, phone_e164` | — |
+| gym_memberships | own rows; owner/admin/staff of the gym | — (server-only: invitation / join flow) | owner/admin, on **accepted** rows of other people only (never `invited` rows, never own row); only owners may grant or touch owner/admin; `role, status, ends_on` | — |
 | subscriptions | own; owner/admin/staff | — (server-authoritative) | — | — |
 | transactions | own; owner/admin/staff | owner/admin/staff record **pending cash** attributed to themselves, no provider fields | — (settlement is server-side) | — |
 | device_registrations | own; owner/admin/staff | member registers a `pending` device on an own active membership | — (trust/revoke server-side) | — |
 | audit_events | owner/admin of the gym | — (triggers + `record_audit_event` RPC, service only) | — (append-only) | — |
 
+### Membership lifecycle and who may activate an invitation
+
+1. **Create** — only the server (service role) inserts `gym_memberships`, after
+   validating a join token / directory join / staff invitation (W2). No client
+   role has INSERT, so an admin cannot enrol an arbitrary user UUID.
+2. **Accept / decline** — only the invitee, via
+   `public.respond_to_gym_invitation(membership_id, accept)` (SECURITY DEFINER,
+   `authenticated` only). It moves the caller's *own* `invited` row to `active`
+   or `ended` and cannot change role or gym. The server (service role) may also
+   activate after its own validated flow (e.g. W2 QR join where the member is
+   the authenticated caller).
+3. **Manage** — owners/admins may change role/status of *accepted* memberships
+   of other people in their gym (`active ↔ suspended`, `→ ended`), subject to
+   the role rule above. They cannot see or modify `invited` rows' profiles, and
+   cannot activate an invitation on the invitee's behalf.
+4. Until acceptance an invitation grants the invitee no access and exposes
+   nothing about them (profile) to the gym's staff.
+
 `anon` has no privileges on any table. `service_role` (server-only key) has
 DML on everything except `audit_events` (SELECT/INSERT only).
+
+**Deployment requirement (Supabase default privileges).** Supabase grants
+`ALL` on new `public` tables/functions to `anon`, `authenticated` and
+`service_role` by default. Every migration that creates a table or function in
+`public` must therefore `REVOKE ALL … FROM public, anon, authenticated,
+service_role` and then grant back exactly what its policies need — as the W1
+migration does. The test shim reproduces those default privileges, and
+`tests/db/rls-policies.test.ts` asserts the resulting grants (no anon access,
+no service-role TRUNCATE/TRIGGER/REFERENCES, audit SELECT/INSERT only, public
+function EXECUTE limited to intended roles), so a later migration that forgets
+the revoke fails CI.
 
 ### State machines (enforced by triggers for every caller, mirrored in `src/domain/states.ts`)
 
@@ -78,20 +107,27 @@ DML on everything except `audit_events` (SELECT/INSERT only).
 
 Triggers write an `audit_events` row for every insert/update on gyms,
 memberships, subscriptions, transactions and devices with `actor_type`
-(user/service/system), `actor_user_id`, `actor_role` (the actor's role in that
-gym), `gym_id`, `action` (`entity.created|updated|status_changed|role_changed`),
+(user/service/system), `actor_user_id`, `actor_role`, `gym_id`, `action`
+(`entity.created|updated|status_changed|role_changed`),
 `target_table/target_id`, `result`, server-assigned `occurred_at`, and metadata
 limited to changed column names and status/role from→to. No row snapshots, no
 PII values. Decisions that write no row (e.g. a denied cross-tenant request)
 are recorded by the server via `recordAuditEvent` → `public.record_audit_event`
-(service role only). Metadata/reason are redacted in TypeScript and again in SQL
+(service role only). For user actors, `actor_role` is the actor's role from a *live* (active,
+in-window) membership in that gym, otherwise `non_member` (outsider, ex-member,
+invitee) — never the role of the server credential that wrote the row.
+Service-role and migration/seed writes use `actor_type` `service` / `system`.
+Metadata/reason are redacted in TypeScript and again in SQL
 (`private.redact_jsonb`): sensitive keys, JWTs and bearer/basic credentials.
 The table rejects UPDATE/DELETE/TRUNCATE for everyone, including its owner.
 
 ## Contracts left for later units
 
-- **W2**: membership creation for self-join goes through a server endpoint
-  (service role) after join-token validation; device trust uses
+- **W2**: membership creation (self-join, staff invitation) goes through a
+  server endpoint (service role) after join-token / invitation validation;
+  acceptance uses `respond_to_gym_invitation` (or server activation when the
+  joining member is the authenticated caller) — admins never activate
+  invitations; device trust uses
   `device_registrations.status` transitions; theming reads `gyms.theme_config`
   under the member's RLS.
 - **W3**: workout tables must carry `gym_id` + composite FK to the membership
