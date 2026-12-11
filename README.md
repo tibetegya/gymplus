@@ -6,19 +6,18 @@ PostgreSQL row-level security, server-authoritative entitlements,
 provider-independent transaction states, device registrations and an
 append-only audit trail; and **W2 onboarding**: gym join by QR token or
 directory, Supabase Auth handoff, tenant theming/configuration, role-aware
-onboarding, and explicit device registration, replacement and recovery; and
-**W4 reception access**: server-issued single-use QR challenges, the atomic
-tenant-scoped access decision, append-only access records, a minimal realtime
-receptionist feed and a rotating (non-authoritative) member live pass.
+onboarding, and explicit device registration, replacement and recovery.
 
 - Architecture & access matrix: [docs/adr/0001-w1-foundation-stack-and-tenancy.md](docs/adr/0001-w1-foundation-stack-and-tenancy.md)
 - W2 onboarding (API, join tokens, devices, contracts for W3/W4): [docs/adr/0002-w2-onboarding-join-theming-devices.md](docs/adr/0002-w2-onboarding-join-theming-devices.md)
-- W4 reception access (challenge, decision, realtime feed, live pass): [docs/adr/0004-w4-reception-access.md](docs/adr/0004-w4-reception-access.md)
 - openGym / AGPL / exercise-media boundary: [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md)
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - P1 sales lead pipeline (separate `sales` schema, human-reviewed, no outreach):
   [docs/leads/P1_LEAD_PIPELINE.md](docs/leads/P1_LEAD_PIPELINE.md). **P1 is a non-blocking
   internal track: the thin member pilot and W2–W5 do not depend on it.**
+- W4 reception access (server-issued single-use QR challenges, atomic tenant-scoped decision,
+  append-only access records, minimal realtime receptionist feed, non-authoritative live pass):
+  [docs/adr/0004-w4-reception-access.md](docs/adr/0004-w4-reception-access.md)
 
 ## Layout
 
@@ -30,10 +29,10 @@ src/domain/            client-safe contracts (states, redaction, media inventory
 src/domain/leads/      P1: Places allow-list, normalization, Uganda phones, scoring, review states
 src/server/            server-only code (secrets, caller context, tenant scope, audit)
 src/server/onboarding/ W2 API: auth handoff, join tokens, directory, home, devices
-src/server/access/     W4 API: reception desks/challenges, check-in, receptionist feed, live pass
 src/server/leads/      P1: Places API adapter, ingestion pipeline, review/opt-out/retention
+src/server/access/     W4 API: reception desks/challenges, check-in, receptionist feed, live pass
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
-tests/api/             W2/W4 API flows against a per-file clone of the fixture database
+tests/api/             W2 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
 ```
 
