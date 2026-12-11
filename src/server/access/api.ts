@@ -17,7 +17,7 @@ import {
   CHALLENGE_TTL_RANGE,
   CHALLENGE_TTL_SECONDS,
   challengeUrl,
-  IDEMPOTENCY_KEY_PATTERN,
+  CHECK_IN_IDEMPOTENCY_KEY_PATTERN,
   nextActionFor,
   parseScannedChallenge,
   type CheckInResult,
@@ -199,7 +199,7 @@ export function createAccessApi(deps: AccessApiDeps): AccessApi {
       await assertAccessNotLockedOut(pool, limits, 'bad_challenge_user', userId);
       const body = parseBody(req.body, {
         challenge: (v) => typeof v === 'string' && v.length > 0 && v.length <= 300,
-        idempotency_key: (v) => typeof v === 'string' && IDEMPOTENCY_KEY_PATTERN.test(v),
+        idempotency_key: (v) => typeof v === 'string' && CHECK_IN_IDEMPOTENCY_KEY_PATTERN.test(v),
       });
       // The selector header is optional: the challenge names the gym. When the
       // app sends one it must be the caller's own gym AND match the challenge.

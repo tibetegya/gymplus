@@ -10,7 +10,7 @@ import type { DeviceDenialReason } from './onboarding.ts';
  */
 export const CHALLENGE_PATTERN = /^gpc_[A-Za-z0-9_-]{43}$/;
 /** Client-generated retry key for one check-in attempt (e.g. 128 random bits, base64url). */
-export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+export const CHECK_IN_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** Default and allowed challenge lifetimes (seconds). The database caps it at 120. */
 export const CHALLENGE_TTL_SECONDS = 30;
