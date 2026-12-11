@@ -72,7 +72,7 @@ type FieldSpec = Record<string, (v: unknown) => boolean>;
 const isString = (max: number) => (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= max;
 
 /** Strict body parsing: unknown fields (e.g. gym_id) are rejected, not ignored. */
-function parseBody(body: unknown, required: FieldSpec, optional: FieldSpec = {}): Record<string, unknown> {
+export function parseBody(body: unknown, required: FieldSpec, optional: FieldSpec = {}): Record<string, unknown> {
   if (body === undefined || body === null) body = {};
   if (typeof body !== 'object' || Array.isArray(body)) throw new OnboardingError(400, 'invalid_body');
   const input = body as Record<string, unknown>;
@@ -88,9 +88,9 @@ function parseBody(body: unknown, required: FieldSpec, optional: FieldSpec = {})
   return input;
 }
 
-const json = (status: number, body: unknown, headers?: Record<string, string>): ApiResponse => ({ status, body, headers });
+export const json = (status: number, body: unknown, headers?: Record<string, string>): ApiResponse => ({ status, body, headers });
 
-function errorResponse(error: unknown): ApiResponse {
+export function errorResponse(error: unknown): ApiResponse {
   if (error instanceof OnboardingError) {
     const headers: Record<string, string> = {};
     if (typeof error.details.retry_after_seconds === 'number') headers['retry-after'] = String(error.details.retry_after_seconds);

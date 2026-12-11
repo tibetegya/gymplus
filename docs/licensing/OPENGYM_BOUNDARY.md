@@ -17,7 +17,13 @@ Any change to the pin needs a PR that updates `opengym.pin.json`, this file and
 `NOTICE.md` at the new commit. `tests/unit/repo-boundaries.test.ts` fails if the
 three disagree.
 
-No openGym code is vendored by W1. W3 integrates it.
+No openGym code is vendored in this repository. W3 integrates it **over REST
+only**: `src/server/workouts/opengym-adapter.ts` consumes the fork's
+`/gymplus/v1/meta` and `/gymplus/v1/exercises` endpoints, refuses to serve a
+catalogue unless the fork reports exactly the pinned upstream commit, and
+`OPENGYM_PIN` in `src/domain/exercise-catalog.ts` must equal
+`opengym.pin.json` (tested). See
+[ADR 0003](../adr/0003-w3-workouts-media-offline-sync.md).
 
 ## 2. What lives on which side
 
@@ -38,7 +44,8 @@ Rules:
 
 1. **No AGPL code in this repository.** Do not copy, vendor, import or
    transpile openGym source (including snippets) into the proprietary core.
-   The fork lives in its own public repository under AGPL-3.0.
+   The fork lives in its own public repository under AGPL-3.0:
+   https://github.com/tibetegya/opengym-gymplus.
 2. **Communicate over a narrow API only.** The fork talks to Gymplus over
    documented REST endpoints with scoped JWTs. It never receives the
    service-role key, never connects to the Gymplus database with a privileged
@@ -89,8 +96,26 @@ Therefore Gymplus:
 
 Entries whose origin mentions Gym visual or openGym's `catalogue/media/` are
 rejected unless that wording is removed by an explicit, reviewed change to the
-validator backed by a Gymplus-held licence. The inventory is empty in W1 —
-no media ships yet.
+validator backed by a Gymplus-held licence. The inventory is empty — no
+media ships yet.
+
+### W3 enforcement (approved media path and placeholder)
+
+- The catalogue adapter maps **text fields only**. Every upstream media
+  field (`media`, `images`, `gifUrl`, …) is dropped, and free text containing
+  a URL, a `catalogue/media/` path or "Gym visual" is dropped.
+- Media reaches members only through an `ExerciseMediaProvider`. The shipped
+  one, `createInventoryMediaProvider`, is built from this inventory, refuses
+  the whole inventory if any entry fails validation, and passes every URL
+  through `assertApprovedMediaUrl`. That check accepts https only and blocks
+  gymvisual.com, `catalogue/media/`, openGym and raw GitHub hosts.
+- Without an approved asset, an exercise gets the **approved placeholder**
+  (`kind: "placeholder"`, `placeholder: "exercise_glyph"`). It has no URL and
+  is rendered from Gymplus-owned glyphs bundled in the PWA plus the exercise
+  name. While the inventory is empty, every exercise uses it.
+- CI fails if any image/video file is committed or if AGPL source appears
+  under `src/`, `scripts/` or `supabase/`
+  (`tests/unit/exercise-media-boundary.test.ts`).
 
 ## 4. Other upstream third-party material (relevant to the W3 fork)
 
@@ -110,6 +135,23 @@ The proprietary product's "About / Open source" screen and
 > 2026 Duarte Santos — licensed under the GNU AGPL v3.0. Source:
 > https://github.com/DuarteSantos8/openGym (upstream v1.4.6, commit
 > 97f0c91925106f505838e22e7cdc9ce49a323deb) and our modified source at
-> <public fork URL, added by W3>.
+> https://github.com/tibetegya/opengym-gymplus.
+
+### Published fork (owner decision, 2026-12-11)
+
+| Field | Value |
+| --- | --- |
+| Canonical URL | https://github.com/tibetegya/opengym-gymplus |
+| Licence | AGPL-3.0-only, with upstream `LICENSE`, `NOTICE.md` and copyright lines unchanged |
+| First published commit | `a492f366c70ff8e89766659c4df5b5fa3396144e` |
+| Base | The upstream tree at `97f0c919…`, imported **without** `catalogue/media/` (Gym visual) and without screenshot/marketing artwork that may depict it. This was a fresh import, not a GitHub fork, so no media blob is in its history either |
+| Modifications | `gymplus/` catalogue service (`/gymplus/v1/meta`, `/gymplus/v1/exercises`, text only), `GYMPLUS.md` (provenance and change list), and a modified-version notice in `README.md` |
+
+The fork's `meta` reports `source_url` and `source_commit`. The adapter
+refuses to serve a catalogue unless `source_url` is exactly the canonical
+URL above (`OPENGYM_FORK` in `src/domain/exercise-catalog.ts`, which is
+tested against `opengym.pin.json`). Every catalogue response carries the URL
+and the deployed commit as `source.modified_source_url` /
+`source.modified_source_commit` for the in-app "Source" link.
 
 plus any attribution required by entries in the media inventory.

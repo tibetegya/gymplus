@@ -7,13 +7,21 @@ Workout tracking is powered by a modified version of **openGym** — Copyright (
 
 - Upstream: https://github.com/DuarteSantos8/openGym
 - Pinned release: v1.4.6, commit `97f0c91925106f505838e22e7cdc9ce49a323deb`
-- Modified source: public AGPL fork (URL recorded by W3 when the fork is published)
+- Modified source (AGPL-3.0): https://github.com/tibetegya/opengym-gymplus. The first published commit is
+  `a492f366c70ff8e89766659c4df5b5fa3396144e` (2026-12-11). It is the upstream tree without Gym visual media, plus
+  the `gymplus/` catalogue service; see `GYMPLUS.md` there. The deployed
+  commit is served at runtime (`/gymplus/v1/meta`) and shown with the
+  catalogue (`source.modified_source_url` / `source.modified_source_commit`).
+- Integration: REST only (`src/server/workouts/opengym-adapter.ts`); no openGym
+  code in this repository. Exercise text keeps its licence per entry
+  (`text_license`: AGPL-3.0-only, or MIT for ExerciseDB-derived text).
 
-openGym's exercise media (Gym visual) is **not** used by Gymplus. See
+openGym's exercise media (Gym visual) is **not** used by Gymplus; exercises
+show approved inventory media or a Gymplus-owned placeholder. See
 [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md).
 
 ## npm dependencies
 
 Runtime: `pg` (MIT). Development: TypeScript (Apache-2.0), ESLint and
-typescript-eslint (MIT). Full licence texts ship with each package under
+typescript-eslint (MIT), fake-indexeddb (Apache-2.0, tests only). Full licence texts ship with each package under
 `node_modules/`.
