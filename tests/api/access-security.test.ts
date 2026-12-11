@@ -2,7 +2,9 @@
 // cross-tenant use and role/device violations (AC3 and the denied states).
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
+import { randomBytes } from 'node:crypto';
 import type { CheckInResult } from '../../src/domain/access.ts';
+import { hashChallenge } from '../../src/server/access/challenges.ts';
 import { GYM_A, U } from '../helpers/db.ts';
 import { accessHarness, DESK_A, DESK_A_INACTIVE, DESK_B, idemKey } from '../helpers/access.ts';
 import { auditFor, freshDatabase, newDeviceSecret, SLUG_A, SLUG_B } from '../helpers/onboarding.ts';
@@ -95,6 +97,74 @@ describe('AC3: replay and duplicates never create a second check-in', () => {
     // Only a digest is stored.
     const leak = await pool.query('select 1 from public.access_challenges where nonce_hash = $1 or nonce_hash = $2', [body.challenge, body.challenge.slice(4)]);
     assert.equal(leak.rowCount, 0);
+  });
+});
+
+describe('check-in racing QR rotation (lock order regression)', () => {
+  test('deterministic interleaving: a held challenge lock plus the desk FK lock never deadlocks with rotation', async () => {
+    const qr = await challenge(U.staffA, staffA, SLUG_A, DESK_A);
+    const scan = await pool.connect();
+    const rotation = await pool.connect();
+    try {
+      // T1 = check-in: holds the challenge row FOR UPDATE (as access_check_in does).
+      await scan.query('begin');
+      await scan.query(`set local deadlock_timeout = '50ms'`);
+      await scan.query('select 1 from public.access_challenges where nonce_hash = $1 for update', [hashChallenge(qr)]);
+      // T2 = tablet rotation: locks the desk, then waits for T1's challenge row.
+      await rotation.query('begin');
+      await rotation.query(`set local deadlock_timeout = '50ms'`);
+      await rotation.query(`set local lock_timeout = '10s'`);
+      await rotation.query('set local role service_role');
+      const rotating = rotation
+        .query('select challenge_id from private.access_issue_challenge($1, $2, $3, 30, null)', [GYM_A, DESK_A, randomBytes(32).toString('base64url')])
+        .then(() => 'ok', (e: { code?: string }) => `error:${e.code}`);
+      await new Promise((r) => setTimeout(r, 200));
+      // T1 now takes FOR KEY SHARE on the desk, exactly what the decision/event desk FKs do.
+      const scanned = await scan
+        .query('select 1 from public.reception_desks where id = $1 for key share', [DESK_A])
+        .then(() => 'ok', (e: { code?: string }) => `error:${e.code}`);
+      await new Promise((r) => setTimeout(r, 200)); // > deadlock_timeout: detection would have fired
+      await scan.query('rollback');
+      assert.deepEqual([scanned, await rotating], ['ok', 'ok'], 'no 40P01 on either side');
+    } finally {
+      await rotation.query('rollback').catch(() => undefined);
+      await scan.query('rollback').catch(() => undefined);
+      scan.release();
+      rotation.release();
+    }
+  });
+
+  test('real endpoints: scans racing rotations produce no 40P01 and no 500 for the tablet or the member', async () => {
+    const errors: unknown[] = [];
+    const busy = accessHarness(pool, {
+      limits: {
+        check_in_user: { limit: 10_000, windowSeconds: 60 },
+        bad_challenge_user: { limit: 10_000, windowSeconds: 60 },
+        challenge_issue_user: { limit: 10_000, windowSeconds: 60 },
+      },
+    });
+    const m = await member(SLUG_A, U.ownerA);
+    const original = console.error;
+    console.error = (...args: unknown[]) => errors.push(args);
+    try {
+      const seen: string[] = [];
+      for (let i = 0; i < 40; i++) {
+        const qr = await challenge(U.staffA, staffA, SLUG_A, DESK_A);
+        const [scan, rotate] = await Promise.all([
+          busy.checkIn(m.userId, m.device, qr),
+          busy.call('POST', '/api/reception/challenges', { as: U.staffA, gym: SLUG_A, device: staffA, body: { desk_ref: DESK_A } }),
+        ]);
+        assert.equal(rotate.status, 201, `rotation ${i}: ${JSON.stringify(rotate.body)} ${errors.map((e) => String((e as unknown[])[1])).join('; ')}`);
+        assert.ok(scan.status === 200 || scan.status === 410, `scan ${i}: ${scan.status} ${JSON.stringify(scan.body)}`);
+        seen.push(scan.status === 200 ? 'decided' : 'rotated_first');
+      }
+      assert.ok(seen.includes('decided'));
+    } finally {
+      console.error = original;
+    }
+    assert.deepEqual(errors, [], 'no unexpected (500) errors');
+    const deadlocks = await pool.query(`select deadlocks from pg_stat_database where datname = current_database()`);
+    assert.equal(Number(deadlocks.rows[0].deadlocks), 0);
   });
 });
 

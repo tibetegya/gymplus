@@ -163,7 +163,12 @@ export interface LivePass {
   status: 'ready' | 'action_needed';
   /** What to fix before scanning, when status is action_needed. */
   nextAction: AccessNextAction;
-  entitlement: { grantsAccess: boolean; expiresOn: string | null };
+  /**
+   * Judged on the database's current_date (`evaluatedOn`, YYYY-MM-DD), the
+   * same date the access decision uses; an entitlement is live through its
+   * expiresOn day inclusive.
+   */
+  entitlement: { grantsAccess: boolean; expiresOn: string | null; evaluatedOn: string };
   deviceTrusted: boolean;
   /** Short rotating code + window: changes every PASS_WINDOW_SECONDS so screenshots look stale. */
   code: string;

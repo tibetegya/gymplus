@@ -68,6 +68,18 @@ describe('access decision (private.access_check_in)', () => {
     });
   });
 
+  test('the tablet\'s renewal date ignores cancelled, suspended and pending plans', async () => {
+    await as(service, async (c) => {
+      await asOwner(c, `insert into public.subscriptions (gym_id, membership_id, plan_code, status, starts_on, expires_on)
+                        values ($1, $2, 'annual', 'cancelled', current_date - 1, current_date + 300),
+                               ($1, $2, 'annual', 'pending', current_date - 1, current_date + 400)`, [GYM_A, M.memberA]);
+      const out = await checkIn(c, U.memberA, await issue(c), DEVICE_A);
+      assert.equal(out.decision, 'granted');
+      const ev = await c.query(`select entitlement_expires_on = current_date + 20 as live_plan from public.reception_events where decision_id = $1`, [out.decision_id]);
+      assert.equal(ev.rows[0].live_plan, true, 'shows the active plan, not the later cancelled/pending one');
+    });
+  });
+
   test('device state mirrors W2 deviceTrustState: none, unknown, pending, revoked, mismatch', async () => {
     await as(service, async (c) => {
       assert.equal((await checkIn(c, U.memberA, await issue(c), null)).reason, 'no_device_presented');

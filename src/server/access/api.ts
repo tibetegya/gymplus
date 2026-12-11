@@ -33,7 +33,7 @@ import { deviceTrustState } from '../onboarding/devices.ts';
 import { resolveScopeBySlug, type ResolvedScope } from '../onboarding/gyms.ts';
 import { createDesk, issueChallenge, listDesks } from './challenges.ts';
 import { checkIn } from './check-in.ts';
-import { listReceptionEvents, serveReceptionStream, type ReceptionFeed } from './feed.ts';
+import { listReceptionEvents, serveReceptionStream, type ReceptionFeed, type StreamOptions } from './feed.ts';
 import { loadLivePass } from './pass.ts';
 import {
   assertAccessNotLockedOut, DEFAULT_ACCESS_LIMITS, enforceAccessLimit, recordAccessFailure, type AccessLimits,
@@ -63,7 +63,7 @@ export type AccessApi = ((req: ApiRequest) => Promise<ApiResponse>) & {
   /** Staff role + trusted device check shared by every tablet route (and the SSE stream). */
   authorizeTablet(req: ApiRequest): Promise<TabletContext>;
   /** node:http SSE handler for `GET /api/reception/stream?desk_ref=` over a ReceptionFeed. */
-  streamHandler(feed: ReceptionFeed): ReturnType<typeof serveReceptionStream>;
+  streamHandler(feed: ReceptionFeed, options?: StreamOptions): ReturnType<typeof serveReceptionStream>;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -261,7 +261,7 @@ export function createAccessApi(deps: AccessApiDeps): AccessApi {
     }
   };
 
-  const streamHandler = (feed: ReceptionFeed) =>
+  const streamHandler = (feed: ReceptionFeed, options?: StreamOptions) =>
     serveReceptionStream(feed, async (req: IncomingMessage) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const headers: Record<string, string | undefined> = {};
@@ -271,7 +271,7 @@ export function createAccessApi(deps: AccessApiDeps): AccessApi {
       const desk = raw ? deskRef(raw) : null;
       if (raw && !desk) throw new OnboardingError(400, 'invalid_field');
       return { userId, gymId: scope.gymId, deskId: desk };
-    });
+    }, options);
 
   return Object.assign(handle, { authorizeTablet, streamHandler });
 }

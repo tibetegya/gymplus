@@ -7,7 +7,7 @@
 -- is changed. New tables follow the W1 pattern (RLS on, explicit policies,
 -- Supabase default privileges revoked and re-granted narrowly).
 --
--- Security model (see docs/adr/0003-w4-reception-access.md):
+-- Security model (see docs/adr/0004-w4-reception-access.md):
 --   * A challenge is minted by the server for one reception desk, shown as a
 --     QR on the receptionist tablet, lives at most `ttl` seconds (<= 120), is
 --     stored only as a SHA-256 digest, and is consumed by exactly one decision
@@ -264,9 +264,12 @@ begin
     membership_id := v_member.id;
     select p.full_name into v_full_name from public.profiles p where p.id = p_user_id;
     display_name := private.reception_display_name(v_full_name);
+    -- Renewal help: the latest end date of a plan that granted or used to
+    -- grant access. Cancelled, suspended and pending plans never count.
     select max(s.expires_on) into entitlement_expires_on
       from public.subscriptions s
-     where s.membership_id = v_member.id and s.starts_on <= v_today;
+     where s.membership_id = v_member.id and s.starts_on <= v_today
+       and s.status in ('active', 'grace', 'expired');
 
     if v_member.status <> 'active' or v_member.starts_on > v_today
        or (v_member.ends_on is not null and v_member.ends_on < v_today) then
@@ -335,7 +338,11 @@ begin
   if p_ttl_seconds < 5 or p_ttl_seconds > 120 then
     raise exception 'invalid challenge ttl' using errcode = 'invalid_parameter_value';
   end if;
-  perform 1 from public.reception_desks d where d.id = p_desk_id and d.gym_id = p_gym_id and d.active for update;
+  -- FOR NO KEY UPDATE (not FOR UPDATE): it still serialises issuers on a desk,
+  -- but does not conflict with the FOR KEY SHARE that a concurrent check-in's
+  -- desk foreign keys take while it holds the challenge row. FOR UPDATE here
+  -- formed a lock cycle (challenge -> desk vs desk -> challenge) and 40P01.
+  perform 1 from public.reception_desks d where d.id = p_desk_id and d.gym_id = p_gym_id and d.active for no key update;
   if not found then
     raise exception 'desk not found' using errcode = 'no_data_found';
   end if;

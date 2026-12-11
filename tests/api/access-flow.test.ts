@@ -119,6 +119,80 @@ describe('W4 access flows', () => {
     });
   });
 
+  test('a tablet whose device is revoked mid-stream stops receiving events (re-checked per event and periodically)', async () => {
+    const ownerDevice = await h.trustedDevice(U.ownerA, SLUG_A);
+    const server = createServer(h.access.streamHandler(feed, { reauthorizeMs: 150 }));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const stream = await fetch(`http://127.0.0.1:${port}/api/reception/stream`, {
+        headers: { authorization: `Bearer ${mintJwt(U.ownerA)}`, 'x-gymplus-gym': SLUG_A, 'x-gymplus-device': ownerDevice },
+      });
+      assert.equal(stream.status, 200);
+      const reader = stream.body!.getReader();
+      await reader.read();
+      await pool.query(`update public.device_registrations set status = 'revoked' where membership_id = (select id from public.gym_memberships where user_id = $1 and gym_id = $2) and status = 'trusted'`, [U.ownerA, GYM_A]);
+      let text = '';
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        text += new TextDecoder().decode(chunk.value);
+      }
+      assert.match(text, /event: revoked/);
+      assert.doesNotMatch(text, /event: access/);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // The feed itself refuses delivery when the per-event check fails.
+    let revoked = false;
+    const got: ReceptionEvent[] = [];
+    const unsubscribe = feed.subscribe({
+      userId: U.staffA, gymId: GYM_A, deskId: null,
+      authorize: async () => false,
+      onRevoked: () => { revoked = true; },
+      onEvent: (e) => got.push(e),
+    });
+    const m = await member(SLUG_A, U.ownerA);
+    assert.equal((await checkIn(m.userId, m.device, await challenge(U.staffA, staffA, SLUG_A, DESK_A))).status, 200);
+    for (let i = 0; i < 40 && !revoked; i++) await new Promise((r) => setTimeout(r, 50));
+    unsubscribe();
+    assert.deepEqual([revoked, got], [true, []]);
+  });
+
+  describe('live pass and check-in share one date rule (the database\'s current_date)', () => {
+    async function withPlan(expiresOffsetDays: number) {
+      const m = await member(SLUG_A, U.ownerA, 'none');
+      await pool.query(
+        `insert into public.subscriptions (gym_id, membership_id, plan_code, status, starts_on, expires_on)
+         values ($1, $2, 'monthly', $3, current_date - 30, current_date + $4::int)`,
+        [GYM_A, m.membershipId, expiresOffsetDays >= 0 ? 'active' : 'expired', expiresOffsetDays],
+      );
+      return m;
+    }
+    const dbToday = async () => (await pool.query<{ d: string }>(`select to_char(current_date, 'YYYY-MM-DD') as d`)).rows[0]!.d;
+
+    test('a plan ending today is live on the pass and at the desk, whatever the app server clock says', async () => {
+      const m = await withPlan(0);
+      for (const appClock of ['2031-01-01T00:30:00.000Z', '2020-06-30T23:59:00.000Z']) {
+        clock = new Date(appClock);
+        const { pass } = (await call('GET', '/api/me/pass', { as: m.userId, gym: SLUG_A, device: m.device })).body as { pass: LivePass };
+        assert.deepEqual([pass.status, pass.entitlement.grantsAccess, pass.entitlement.evaluatedOn, pass.entitlement.expiresOn], ['ready', true, await dbToday(), await dbToday()]);
+      }
+      assert.equal((await checkIn(m.userId, m.device, await challenge(U.staffA, staffA, SLUG_A, DESK_A))).status, 200);
+    });
+
+    test('a plan that ended yesterday is expired on the pass and at the desk', async () => {
+      const m = await withPlan(-1);
+      clock = new Date('2020-01-01T00:00:00.000Z'); // an app clock that would still call it valid
+      const { pass } = (await call('GET', '/api/me/pass', { as: m.userId, gym: SLUG_A, device: m.device })).body as { pass: LivePass };
+      assert.deepEqual([pass.status, pass.nextAction, pass.entitlement.grantsAccess], ['action_needed', 'renew_at_reception', false]);
+      const res = await checkIn(m.userId, m.device, await challenge(U.staffA, staffA, SLUG_A, DESK_A));
+      assert.deepEqual([res.status, (res.body as CheckInResult).reason], [403, 'entitlement_expired']);
+    });
+  });
+
   describe('AC2: denied states carry a next action and never a success event', () => {
     test('expired membership: 403, renew_at_reception, tablet shows a denied event with renewal help', async () => {
       const m = await member(SLUG_A, U.ownerA, 'expired');

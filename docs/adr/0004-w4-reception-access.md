@@ -1,6 +1,6 @@
-# ADR 0003 — W4: reception QR challenge, access decision and live pass
+# ADR 0004 — W4: reception QR challenge, access decision and live pass
 
-- Status: proposed (W4, issue #1)
+- Status: proposed (W4, issue #1). Numbered 0004 because W3 owns ADR 0003.
 - Date: 2026-12-11
 - Builds on: [ADR 0001](0001-w1-foundation-stack-and-tenancy.md) (memberships, entitlements, RLS, audit) and
   [ADR 0002](0002-w2-onboarding-join-theming-devices.md) (auth verifier, tenant selector, trusted devices).
@@ -46,6 +46,16 @@ receives event (Realtime / SSE) ◄────────────         
   older live QR of that desk (one acceptable QR per desk at a time). A
   consumed challenge cannot be reset and an expiry cannot be extended
   (trigger, enforced even for the table owner).
+- **Lock order.** A check-in holds the challenge row `FOR UPDATE` and then
+  takes `FOR KEY SHARE` on the desk through the decision and event foreign
+  keys. Rotation locks the desk `FOR NO KEY UPDATE` (never `FOR UPDATE`) and
+  then retires the desk's live challenge. `NO KEY UPDATE` still serialises
+  issuers on a desk but is compatible with `KEY SHARE`, so a scan racing a
+  rotation cannot form a lock cycle (no `40P01`, no tablet 500). Whichever
+  side wins, the outcome is valid: either the scan is decided, or the
+  rotation retired the QR first and the member gets `challenge_expired` →
+  `rescan`. `tests/api/access-security.test.ts` pins both the deterministic
+  interleaving and a 40-round race.
 - **Bound to the authenticated member and device.** Identity is the verified
   Supabase `sub` (W2 verifier); the device is the W2 device secret digest.
   The tenant is **named by the challenge**; the member's W2 selector header is
@@ -92,7 +102,9 @@ so a concurrent W2 revocation cannot interleave.
 
 `reception_events` holds exactly: `id`, `desk_id`, `decision`, `reason`,
 `member_display_name` (first name + last initial, `Grace A.`),
-`entitlement_expires_on` (for renewal help), `occurred_at`. No user or
+`entitlement_expires_on` (renewal help: latest end date among `active`,
+`grace` and `expired` plans; cancelled, suspended and pending plans never
+count), `occurred_at`. No user or
 membership id, phone, email, full name or device data. For `tenant_mismatch`
 the name and date are null: a desk learns nothing about another gym's member.
 RLS: owner/admin/staff of that gym only; column grants match the list above.
@@ -106,7 +118,17 @@ Transports, same payload (`ReceptionEvent`):
   privileges per row.
 - **Self-hosted** (`createReceptionFeed` + `streamHandler` SSE): the insert
   trigger `pg_notify`s ids only; the server re-reads each event **under the
-  subscriber's own RLS** before delivering it.
+  subscriber's own RLS** before delivering it. The tablet authorization
+  (staff role **and** trusted W2 device) is re-run before every event, every
+  30 s on an idle stream, and a stream lives at most 1 h; on failure the
+  stream sends `event: revoked` and closes. This is the device-bound
+  transport.
+- Supabase Realtime evaluates RLS and column grants per row, so a removed
+  staff role stops delivery immediately, but it cannot see the W2 device
+  secret. A tablet whose device is revoked keeps its Realtime channel until
+  its next authorized API call fails (challenge issuance, every ~20 s, is
+  denied immediately, so the desk stops producing QRs). Deployments that need
+  device-bound delivery use the SSE transport.
 - `GET /api/reception/events?desk_ref&since` is the catch-up read after a
   reconnect.
 
@@ -116,7 +138,15 @@ Transports, same payload (`ReceptionEvent`):
 (`ready` / `action_needed` + `nextAction`), entitlement and device state, and a
 6-symbol code that rotates every 15 s (HMAC of membership + window under the
 server-only `GYMPLUS_PASS_KEY`), with the window bounds and server time so the
-PWA can animate/refresh. It always says `authorizesEntry: false`. No endpoint
+PWA can animate/refresh. It always says `authorizesEntry: false`.
+
+**Date rule.** Entitlement dates are judged on the **database's
+`current_date`** in both the decision and the pass (returned as
+`entitlement.evaluatedOn`); a plan is live through its `expires_on` day
+inclusive. The app server's clock only drives the code window, so the pass
+and the desk cannot disagree around midnight. Supabase databases run in UTC,
+so the day boundary is midnight UTC (03:00 in Kampala) unless the database
+time zone is changed. No endpoint
 accepts the pass code; tests prove a pass code at check-in is
 `invalid_challenge` and creates no decision.
 

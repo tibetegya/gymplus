@@ -13,7 +13,7 @@ receptionist feed and a rotating (non-authoritative) member live pass.
 
 - Architecture & access matrix: [docs/adr/0001-w1-foundation-stack-and-tenancy.md](docs/adr/0001-w1-foundation-stack-and-tenancy.md)
 - W2 onboarding (API, join tokens, devices, contracts for W3/W4): [docs/adr/0002-w2-onboarding-join-theming-devices.md](docs/adr/0002-w2-onboarding-join-theming-devices.md)
-- W4 reception access (challenge, decision, realtime feed, live pass): [docs/adr/0003-w4-reception-access.md](docs/adr/0003-w4-reception-access.md)
+- W4 reception access (challenge, decision, realtime feed, live pass): [docs/adr/0004-w4-reception-access.md](docs/adr/0004-w4-reception-access.md)
 - openGym / AGPL / exercise-media boundary: [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md)
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - P1 sales lead pipeline (separate `sales` schema, human-reviewed, no outreach):
