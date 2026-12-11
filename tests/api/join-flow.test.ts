@@ -5,7 +5,7 @@ import { describe, test } from 'node:test';
 import { JOIN_TOKEN_PATTERN } from '../../src/domain/onboarding.ts';
 import { GYM_A, GYM_B, U } from '../helpers/db.ts';
 import {
-  APP_ORIGIN, auditFor, createUser, freshDatabase, harness, mintJwt, SLUG_A, SLUG_B, UUID_RE,
+  APP_ORIGIN, auditFor, createUser, freshDatabase, harness, JWT_SECRET, mintJwt, SLUG_A, SLUG_B, UUID_RE,
 } from '../helpers/onboarding.ts';
 
 const pool = await freshDatabase();
@@ -126,6 +126,8 @@ describe('authentication handoff', () => {
     const joiner = await createUser(pool);
     const bad = [
       mintJwt(joiner, {}, 'wrong-secret-wrong-secret-wrong-secret'),
+      mintJwt(joiner, { iss: 'https://other-project.supabase.invalid/auth/v1' }),
+      mintJwt(joiner, { iss: undefined }),
       mintJwt(joiner, { exp: Math.floor(Date.now() / 1000) - 3600 }),
       mintJwt(joiner, { is_anonymous: true }),
       mintJwt(joiner, { role: 'service_role' }),
@@ -137,6 +139,8 @@ describe('authentication handoff', () => {
       const res = await call('POST', '/api/join', { token: jwt, body: { via: 'qr', token } });
       assert.equal(res.status, 401, jwt);
     }
+    // Legacy HS256 tokens are accepted only because this deployment configures the secret.
+    assert.equal((await call('GET', '/api/me/gyms', { token: mintJwt(joiner, {}, JWT_SECRET) })).status, 200);
     // A validly signed token for a user that Supabase Auth does not know.
     const ghost = await call('POST', '/api/join', { as: '99999999-0000-4000-8000-000000000999', body: { via: 'qr', token } });
     assert.equal(ghost.status, 401);

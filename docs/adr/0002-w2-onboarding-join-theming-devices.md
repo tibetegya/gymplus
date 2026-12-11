@@ -29,12 +29,25 @@ route: map the `Request` to `ApiRequest`), the same way `toNodeHandler()` does.
 
 ### 2. Identity and tenant scope
 
-- **Identity** = the `sub` of a verified Supabase Auth access token
-  (`createHs256Verifier`, `SUPABASE_JWT_SECRET`). Anonymous Supabase sessions,
-  non-`authenticated` roles, wrong audience, `alg` other than HS256 and
-  expired tokens are rejected. Projects on asymmetric signing keys plug in a
-  JWKS verifier with the same `AuthVerifier` interface. No other claim (gym,
-  role, app_metadata) is ever read.
+- **Identity** = the `sub` of a verified Supabase Auth access token. The
+  deployment contract (`loadAuthVerifier`):
+  - `SUPABASE_URL` is required. The expected issuer is
+    `$SUPABASE_URL/auth/v1`, and keys come from
+    `$SUPABASE_URL/auth/v1/.well-known/jwks.json`.
+  - Asymmetric signing keys (ES256 P-256 or RS256) are the primary path.
+    A `kid` is required, the key set is cached for 10 minutes, and an unknown
+    `kid` (key rotation) triggers at most one refetch per 30 s.
+  - `SUPABASE_JWT_SECRET` is **optional and legacy**. When set, HS256 tokens
+    are also accepted, with the same claim checks. When unset, every HS256
+    token is refused, so a project that has rotated to signing keys simply
+    drops the variable.
+  - Every token must have `iss` equal to the expected issuer,
+    `aud = authenticated`, `role = authenticated`, a valid
+    `exp`/`nbf`, a UUID `sub`, and must not be an anonymous session.
+  - `alg: none`, alg/key-type mismatches and HMAC tokens presented to the
+    JWKS path are rejected.
+
+  No other claim (gym, role, app_metadata) is ever read.
 - **Tenant** = W1 `resolveTenantScope` over `gym_memberships`. The client may
   send `x-gymplus-gym: <slug>` only to *choose among its own active
   memberships*; the slug is looked up under the caller's RLS, so a gym they do
@@ -87,14 +100,32 @@ entitlement (W1 `has_active_entitlement`, used by W4).
   `expires_at`. Unknown, malformed, rotated, revoked and expired tokens all
   answer `404 invalid_join_token`; the precise reason goes to the audit trail
   (`join_token.rejected`, attributed to the token's gym when known).
-- Rate limits (DB-backed, shared by all instances, digest-keyed so no raw IPs
-  or user ids are stored): directory search and previews per address, joins per
-  user and per address, and an **invalid-token lockout** per address (5 bad
-  tokens / 15 min blocks even valid-token checks from that address). `429`
-  carries `Retry-After` and is audited (`rate_limit.exceeded`).
-- The client address is whatever the trusted edge passes as `remoteAddress`;
-  `X-Forwarded-For` from the client is never trusted (deployment must set it
-  from its proxy).
+- Rate limits are DB-backed, so they are shared by all instances. They are
+  digest-keyed, so no raw IPs or user ids are stored. The limits are:
+  - directory search and previews, per address;
+  - joins, per user and per address;
+  - device calls, per user;
+  - staff recoveries, per acting staff member;
+  - token rotate/revoke, per acting admin;
+  - an **invalid-token lockout** per address: 5 bad tokens in 15 min
+    blocks even valid-token checks from that address.
+
+  A `429` carries `Retry-After`. Only the *first* denial of a window is
+  audited (`rate_limit.exceeded`), and the start of a lockout is audited
+  once (`rate_limit.lockout_started`), so a flood cannot grow `audit_events`
+  without bound.
+- **Client address contract**: `OnboardingApiDeps.clientAddress(req)` returns
+  the real client address as established by the deployment's trusted edge,
+  e.g. the right-most `X-Forwarded-For` entry appended by *your* proxy. It
+  defaults to the socket peer (`remoteAddress`), which is only correct without
+  a proxy. If it yields nothing, the request **fails closed** with
+  `500 client_address_unavailable` (reported to `onUnexpectedError`) rather
+  than sharing one global bucket. A Next.js route handler must supply this
+  function.
+- Rotation and revocation lock the gym row (`select … for update`).
+  Concurrent rotations therefore serialise deterministically: all succeed,
+  and exactly one token, the last committed, stays active. No unique-index
+  race can surface as a 500.
 
 ### 5. Theming and configuration
 
@@ -120,17 +151,56 @@ member's subscription state and a role-aware onboarding plan:
   to a membership, not a fingerprint. (A WebCrypto key pair with challenge
   signing is the natural W4/W5 upgrade; the column already holds a key digest.)
 - **One trusted device per membership.** The first device ever registered is
-  trusted immediately; any later device is `pending`. A newer pending device
-  supersedes an older one. A revoked device can never be re-registered.
-- **Self-service replacement**: the member approves the pending device *from
-  the currently trusted device* (`POST /api/me/devices/approve-replacement`
-  with the old device's secret). Old → `revoked`, new → `trusted`.
-- **Recovery (lost/broken phone)**: staff/admin/owner of the member's gym
-  approve the pending device after an in-person identity check
-  (`identity_verified_in_person: true` is mandatory). Staff cannot recover
-  their own device, nor a device outside their resolved gym.
+  trusted immediately (bootstrap right after joining). Any later device is
+  `pending`. A revoked device can never be re-registered.
+- **Pairing codes bind every approval to one physical device.** When the
+  server registers a pending device it issues an 8-symbol code (`XXXX-XXXX`,
+  unambiguous alphabet, about 39 bits, valid for 10 minutes). The code is
+  returned only to the request that holds that device's secret. Only a salted
+  digest is stored, in the server-only `device_pairings` table.
+  - Re-registering with the same secret refreshes that device's code.
+  - Five wrong attempts burn the live codes of the membership.
+  - A new registration never replaces or invalidates another pending device.
+    At most 3 pending devices with live codes are allowed per membership
+    (`429 too_many_pending_devices`).
+- **Self-service replacement**: on the *currently trusted* device (proven by
+  its secret in `x-gymplus-device`) the member enters the code shown on the
+  new device: `POST /api/me/devices/approve-replacement {pairing_code}`.
+  - The code selects the device. There is no implicit "latest pending" choice.
+  - The old device → `revoked`, the coded device → `trusted`, and every
+    *other* pending device is revoked, since consent was given for exactly
+    one.
+  - `GET /api/me/devices` lists the member's devices (label, status, time,
+    `thisDevice`) without ids.
+  - **Threat closed**: someone holding only the member's session can register
+    their own device, but cannot approve it without the trusted device. The
+    member's approval names the member's device through its code, so an
+    attacker registering just before the approval gets nothing. This is
+    covered by a regression test.
+- **Recovery (lost/broken phone)**: staff enter the code shown on the member's
+  new phone after an in-person identity check (`device_ref` + `pairing_code` +
+  `identity_verified_in_person: true`, all mandatory). The code must belong to
+  that exact device.
+  - Role hierarchy (mirrors W1 `can_assign_role`): staff → member/trainer;
+    admin → staff/trainer/member; owner → anyone.
+  - Nobody recovers their own device or a device outside their resolved gym.
+  - Recoveries are rate-limited per acting staff member.
+- **W1 direct insert path, reconciled.** W1's
+  `device_registrations_insert_self` policy still lets a member insert a
+  `pending` row through PostgREST. W2 keeps that W1 contract and its tests,
+  but makes such rows **inert**:
+  - They have no pairing, so neither approval path can ever trust them.
+  - They don't count against the pending cap.
+  - Trust is reachable only through this server module with proof of
+    possession.
+
+  Revoking the W1 grant is a candidate W5 hardening step once no client uses
+  it.
 - **Switch limit**: every replacement/recovery is written to the append-only
-  `device_switches` ledger. At most `device_switch_limit` switches per
+  `device_switches` ledger. Its foreign keys are `ON DELETE RESTRICT`, so a
+  device, membership or approver with switch history cannot be hard-deleted
+  behind the ledger, the same stance as W1 `transactions`. Personal-data
+  erasure is a W5 runbook procedure. At most `device_switch_limit` switches per
   `device_switch_window_days` (fixtures: gym A 2/30d, gym B 1/30d). Over the
   limit, members and staff get `429 device_switch_limit_reached`; an
   owner/admin may override only with a recorded `override_reason`
@@ -148,9 +218,10 @@ Row triggers (W1 `audit_row_change`): `gym_join_token.*`,
 (`recordAuditEvent`, attributed to the acting user): `onboarding.joined`,
 `onboarding.join_denied`, `join_token.rejected`, `join_token.rotated`,
 `join_token.revoked`, `join_token.manage_denied`, `rate_limit.exceeded`,
-`tenant.access_denied`, `device.registered`, `device.verify_denied`,
-`device.replaced`, `device.replace_denied`, `device.recovered`,
-`device.recovery_denied`. None contains a token, device secret or digest.
+`rate_limit.lockout_started`, `tenant.access_denied`, `device.registered`,
+`device.register_denied`, `device.verify_denied`, `device.replaced`,
+`device.replace_denied`, `device.recovered`, `device.recovery_denied`. None
+contains a token, device secret, pairing code or digest.
 
 ## Schema (migration `20261212000000_w2_onboarding.sql`)
 
@@ -158,11 +229,12 @@ Row triggers (W1 `audit_row_change`): `gym_join_token.*`,
 | --- | --- | --- | --- |
 | `gym_join_tokens` | owner/admin of the gym; **all columns except `token_hash`** | — | SELECT, INSERT, UPDATE |
 | `gym_onboarding_settings` | active members of the gym | owner/admin UPDATE of `directory_listed, directory_join_enabled, house_rules, device_switch_limit, device_switch_window_days` | SELECT, INSERT, UPDATE |
-| `device_switches` | own rows; owner/admin/staff of the gym | — | SELECT, INSERT (append-only trigger blocks UPDATE/DELETE for everyone) |
+| `device_switches` | own rows; owner/admin/staff of the gym | — | SELECT, INSERT (append-only trigger blocks UPDATE/DELETE for everyone; FKs restrict) |
+| `device_pairings` | — (no client grants or policies) | — | SELECT, INSERT, UPDATE, DELETE |
 | `private.rate_limit_counters` | — | — | only via `private.rate_limit_hit/peek` (EXECUTE to service_role) |
 
 All new tables: RLS enabled, Supabase default privileges revoked, per-command
-policies for `authenticated` only, no DELETE grants. The W1 catalog tests
+policies for `authenticated` only, no client DELETE grants. The W1 catalog tests
 (`tests/db/rls-policies.test.ts`) run over the new tables unchanged.
 
 No W1 table, policy, grant or function was modified. "One trusted device per
@@ -181,8 +253,10 @@ tests) are unaffected.
   `recordAuditEvent`. A device revoked by replacement/recovery is immediately
   untrusted. If W4 needs proof-of-possession beyond a bearer secret, upgrade
   `device_key_hash` to a public-key digest and add a challenge endpoint.
-- **W5**: rate-limit tuning lives in `DEFAULT_RATE_LIMITS`; trusted-proxy
-  configuration for `remoteAddress` must be part of the deployment runbook.
+- **W5**: rate-limit tuning lives in `DEFAULT_RATE_LIMITS`. The runbook must
+  set `clientAddress` for the real proxy topology, and drop
+  `SUPABASE_JWT_SECRET` once signing keys are active. Consider revoking
+  W1's direct device INSERT grant once no client uses it.
 
 ## Consequences
 

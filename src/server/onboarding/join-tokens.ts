@@ -39,6 +39,14 @@ export async function lookupJoinToken(c: ClientBase, token: unknown): Promise<Jo
 }
 
 /**
+ * Serialises token changes per gym: concurrent rotations queue on the gym row
+ * instead of racing into the one-active-token unique index (which would 500).
+ */
+async function lockGym(c: ClientBase, gymId: string): Promise<void> {
+  await c.query('select 1 from public.gyms where id = $1 for update', [gymId]);
+}
+
+/**
  * Retires the gym's active token (if any) and issues a new one. Returns the
  * plaintext exactly once. `c` must run as service_role, and the caller must
  * already have authorised the actor as owner/admin of `gymId`.
@@ -49,6 +57,7 @@ export async function rotateJoinToken(
   actorUserId: string,
   expiresAt: Date | null = null,
 ): Promise<{ token: string; createdAt: string; expiresAt: string | null }> {
+  await lockGym(c, gymId);
   await c.query(`update public.gym_join_tokens set status = 'rotated' where gym_id = $1 and status = 'active'`, [gymId]);
   const token = generateJoinToken();
   const { rows } = await c.query<{ created_at: Date; expires_at: Date | null }>(
@@ -62,6 +71,7 @@ export async function rotateJoinToken(
 
 /** Revokes the active token without issuing a new one (QR join closed). */
 export async function revokeJoinToken(c: ClientBase, gymId: string): Promise<boolean> {
+  await lockGym(c, gymId);
   const r = await c.query(`update public.gym_join_tokens set status = 'revoked' where gym_id = $1 and status = 'active'`, [gymId]);
   return (r.rowCount ?? 0) > 0;
 }

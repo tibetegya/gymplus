@@ -9,12 +9,15 @@
 //   * request bodies are strictly validated: tenant/identity fields such as
 //     gym_id, membership_id, user_id or role are rejected, never honoured.
 import type { Pool } from 'pg';
-import { DEVICE_HEADER, DEVICE_SECRET_PATTERN, GYM_SELECTOR_HEADER, GYM_SLUG_PATTERN, joinUrl } from '../../domain/onboarding.ts';
+import {
+  DEVICE_HEADER, DEVICE_SECRET_PATTERN, GYM_SELECTOR_HEADER, GYM_SLUG_PATTERN, joinUrl, normalizePairingCode,
+} from '../../domain/onboarding.ts';
 import { TenantAccessError } from '../tenant-scope.ts';
 import type { AuthVerifier } from './auth.ts';
 import { audit, OnboardingError, withService, withUserRead } from './common.ts';
 import {
   approveReplacementFromTrustedDevice,
+  listMyDevices,
   listPendingDevices,
   registerDevice,
   staffRecoverDevice,
@@ -24,7 +27,7 @@ import { directoryGymBySlug, resolveScopeBySlug, searchDirectory, type ResolvedS
 import { listMyGyms, loadGymHome } from './home.ts';
 import { InvalidJoinTokenError, joinGym, previewJoinToken, type JoinRequest } from './join.ts';
 import { revokeJoinToken, rotateJoinToken } from './join-tokens.ts';
-import { assertNotLockedOut, DEFAULT_RATE_LIMITS, enforceRateLimit, type RateLimits } from './rate-limit.ts';
+import { assertNotLockedOut, DEFAULT_RATE_LIMITS, enforceRateLimit, recordLockoutFailure, type RateLimits } from './rate-limit.ts';
 
 export interface ApiRequest {
   method: string;
@@ -33,7 +36,7 @@ export interface ApiRequest {
   /** Lower-case header names. */
   headers: Record<string, string | undefined>;
   body?: unknown;
-  /** Client address as seen by the trusted edge (never a client-supplied header). */
+  /** Socket peer address (node:http). Only meaningful without a proxy; see OnboardingApiDeps.clientAddress. */
   remoteAddress?: string;
 }
 
@@ -51,6 +54,15 @@ export interface OnboardingApiDeps {
   limits?: Partial<RateLimits>;
   /** Receives unexpected (500) errors for server-side logging; never sent to the client. */
   onUnexpectedError?: (error: unknown) => void;
+  /**
+   * Returns the real client address as established by the deployment's
+   * trusted edge (e.g. the right-most X-Forwarded-For entry appended by YOUR
+   * proxy). Defaults to the socket peer address. When it yields nothing the
+   * request fails closed (500 client_address_unavailable) instead of sharing
+   * one global rate-limit bucket. Never read a client-controlled header here
+   * unless your proxy overwrites it.
+   */
+  clientAddress?: (req: ApiRequest) => string | undefined;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -113,13 +125,17 @@ export function createOnboardingApi(deps: OnboardingApiDeps): (req: ApiRequest) 
   };
 
   const scopeFor = (req: ApiRequest, userId: string): Promise<ResolvedScope> => resolveScopeBySlug(pool, userId, selector(req));
-  const ip = (req: ApiRequest) => req.remoteAddress ?? 'unknown';
+  const ip = (req: ApiRequest): string => {
+    const address = (deps.clientAddress ?? ((r: ApiRequest) => r.remoteAddress))(req)?.trim();
+    if (!address) throw new OnboardingError(500, 'client_address_unavailable');
+    return address;
+  };
 
   async function rejectedToken(error: InvalidJoinTokenError, req: ApiRequest, userId: string | null, stage: string): Promise<void> {
     if (stage === 'preview') {
       await audit(pool, { gymId: error.gymId, actorUserId: userId, action: 'join_token.rejected', result: 'denied', reason: error.rejection, metadata: { stage } });
     }
-    await enforceRateLimit(pool, limits, 'invalid_token_ip', ip(req), userId);
+    await recordLockoutFailure(pool, limits, 'invalid_token_ip', ip(req), userId);
   }
 
   type Handler = (req: ApiRequest) => Promise<ApiResponse>;
@@ -162,7 +178,7 @@ export function createOnboardingApi(deps: OnboardingApiDeps): (req: ApiRequest) 
       let request: JoinRequest;
       if (body.via === 'qr') {
         if (typeof body.token !== 'string' || body.gym !== undefined) throw new OnboardingError(400, 'invalid_field', { field: 'token' });
-        await assertNotLockedOut(pool, limits, 'invalid_token_ip', ip(req), userId);
+        await assertNotLockedOut(pool, limits, 'invalid_token_ip', ip(req));
         request = { via: 'qr', token: body.token };
       } else {
         if (typeof body.gym !== 'string' || body.token !== undefined) throw new OnboardingError(400, 'invalid_field', { field: 'gym' });
@@ -215,10 +231,16 @@ export function createOnboardingApi(deps: OnboardingApiDeps): (req: ApiRequest) 
     'POST /api/me/devices/approve-replacement': async (req) => {
       const userId = await authenticate(req);
       await enforceRateLimit(pool, limits, 'device_user', userId, userId);
-      parseBody(req.body, {});
+      // The pairing code shown on the NEW device binds this approval to that device only.
+      const body = parseBody(req.body, { pairing_code: (v) => normalizePairingCode(v) !== null });
       const scope = await scopeFor(req, userId);
-      await approveReplacementFromTrustedDevice(pool, userId, scope, req.headers[DEVICE_HEADER]);
-      return json(200, { outcome: 'replaced' });
+      const result = await approveReplacementFromTrustedDevice(pool, userId, scope, req.headers[DEVICE_HEADER], body.pairing_code as string);
+      return json(200, { outcome: 'replaced', approved_label: result.approvedLabel });
+    },
+    'GET /api/me/devices': async (req) => {
+      const userId = await authenticate(req);
+      const scope = await scopeFor(req, userId);
+      return json(200, { devices: await listMyDevices(pool, userId, scope, req.headers[DEVICE_HEADER]) });
     },
 
     // ---- authenticated: staff ------------------------------------------------------
@@ -229,14 +251,20 @@ export function createOnboardingApi(deps: OnboardingApiDeps): (req: ApiRequest) 
     },
     'POST /api/staff/devices/recover': async (req) => {
       const userId = await authenticate(req);
+      await enforceRateLimit(pool, limits, 'staff_recovery_user', userId, userId);
       const body = parseBody(
         req.body,
-        { device_ref: (v) => typeof v === 'string' && UUID.test(v), identity_verified_in_person: (v) => v === true },
+        {
+          device_ref: (v) => typeof v === 'string' && UUID.test(v),
+          pairing_code: (v) => normalizePairingCode(v) !== null,
+          identity_verified_in_person: (v) => v === true,
+        },
         { override_reason: (v) => typeof v === 'string' && v.trim().length >= 3 && v.length <= 200 },
       );
       const scope = await scopeFor(req, userId);
       await staffRecoverDevice(pool, userId, scope, {
-        deviceRef: body.device_ref as string,
+        deviceRef: (body.device_ref as string).toLowerCase(),
+        pairingCode: body.pairing_code as string,
         overrideReason: typeof body.override_reason === 'string' ? body.override_reason.trim() : null,
       });
       return json(200, { outcome: 'recovered' });
@@ -259,6 +287,7 @@ export function createOnboardingApi(deps: OnboardingApiDeps): (req: ApiRequest) 
       const userId = await authenticate(req);
       const body = parseBody(req.body, {}, { expires_in_days: (v) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 365 });
       const scope = await requireAdmin(req, userId);
+      await enforceRateLimit(pool, limits, 'token_admin_user', userId, userId);
       const expiresAt = typeof body.expires_in_days === 'number' ? new Date(Date.now() + body.expires_in_days * 86_400_000) : null;
       const issued = await withService(pool, (c) => rotateJoinToken(c, scope.gymId, userId, expiresAt));
       await audit(pool, { gymId: scope.gymId, actorUserId: userId, action: 'join_token.rotated', result: 'success' });
@@ -273,6 +302,7 @@ export function createOnboardingApi(deps: OnboardingApiDeps): (req: ApiRequest) 
       const userId = await authenticate(req);
       parseBody(req.body, {});
       const scope = await requireAdmin(req, userId);
+      await enforceRateLimit(pool, limits, 'token_admin_user', userId, userId);
       const revoked = await withService(pool, (c) => revokeJoinToken(c, scope.gymId));
       await audit(pool, { gymId: scope.gymId, actorUserId: userId, action: 'join_token.revoked', result: 'success', metadata: { had_active: revoked } });
       return json(200, { revoked });

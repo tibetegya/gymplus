@@ -149,11 +149,41 @@ describe('rate limiter is server-only', () => {
 
   test('service role counts hits within an anchored window', async () => {
     await as(service, async (c) => {
-      const hit = async () => (await c.query<{ r: number }>(`select private.rate_limit_hit('t:bbbbbbbbbbbbbbbbbbbb', 2, 60) as r`)).rows[0]!.r;
-      assert.deepEqual([await hit(), await hit()], [0, 0]);
-      assert.ok((await hit()) > 0);
+      const hit = async () =>
+        (await c.query<{ retry_after: number; hits: number }>(`select retry_after, hits from private.rate_limit_hit('t:bbbbbbbbbbbbbbbbbbbb', 2, 60)`)).rows[0]!;
+      assert.deepEqual([await hit(), await hit()], [{ retry_after: 0, hits: 1 }, { retry_after: 0, hits: 2 }]);
+      const third = await hit();
+      assert.ok(third.retry_after > 0 && third.hits === 3);
       const peek = await c.query<{ r: number }>(`select private.rate_limit_peek('t:bbbbbbbbbbbbbbbbbbbb', 2, 60) as r`);
       assert.ok(peek.rows[0]!.r > 0);
+    });
+  });
+});
+
+describe('device_pairings is server-only', () => {
+  test('no client role can read or write pairing codes', async () => {
+    await rejects(user(U.memberA), 'select device_id from public.device_pairings', [], '42501', PERMISSION_DENIED);
+    await rejects(user(U.ownerA), 'select device_id from public.device_pairings', [], '42501', PERMISSION_DENIED);
+    await rejects(anon, 'select device_id from public.device_pairings', [], '42501', PERMISSION_DENIED);
+    await rejects(
+      user(U.memberA),
+      `insert into public.device_pairings (device_id, gym_id, membership_id, code_hash, expires_at) values ($1, $2, $3, $4, now() + interval '1 hour')`,
+      ['a4000000-0000-4000-8000-000000000004', GYM_A, M.memberA, 'A'.repeat(43)],
+      '42501',
+      PERMISSION_DENIED,
+    );
+  });
+});
+
+describe('device_switches keeps history (restrict, not cascade)', () => {
+  test('a device referenced by the ledger cannot be hard-deleted, even by the service role', async () => {
+    await as(service, async (c) => {
+      const d = await c.query<{ id: string }>(
+        `insert into public.device_registrations (gym_id, membership_id, device_key_hash) values ($1, $2, 'restrictFixtureHash00001') returning id`,
+        [GYM_B, M.memberB],
+      );
+      await c.query(`insert into public.device_switches (gym_id, membership_id, to_device_id, method) values ($1, $2, $3, 'staff_recovery')`, [GYM_B, M.memberB, d.rows[0]!.id]);
+      await assert.rejects(c.query('delete from public.device_registrations where id = $1', [d.rows[0]!.id]), /violates foreign key constraint/);
     });
   });
 });

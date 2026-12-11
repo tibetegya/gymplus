@@ -55,25 +55,52 @@ create table public.gym_onboarding_settings (
 
 -- -----------------------------------------------------------------------------
 -- Device switch ledger: one row per trusted-device replacement (self-service
--- approval from the old device, or staff-assisted recovery). Append-only.
+-- approval from the old device, or staff-assisted recovery). Append-only, so
+-- every reference uses ON DELETE RESTRICT: a device, membership or approver
+-- with switch history cannot be hard-deleted behind the ledger's back (same
+-- stance as W1 transactions). Erasure requests are a W5 runbook procedure.
 -- -----------------------------------------------------------------------------
 create table public.device_switches (
   id              uuid primary key default gen_random_uuid(),
   gym_id          uuid not null,
   membership_id   uuid not null,
-  from_device_id  uuid references public.device_registrations (id) on delete set null,
-  to_device_id    uuid not null references public.device_registrations (id) on delete cascade,
+  from_device_id  uuid references public.device_registrations (id) on delete restrict,
+  to_device_id    uuid not null references public.device_registrations (id) on delete restrict,
   method          public.device_switch_method not null,
-  approved_by     uuid references auth.users (id) on delete set null,
+  approved_by     uuid references auth.users (id) on delete restrict,
   over_limit      boolean not null default false,
   override_reason text check (override_reason is null or length(btrim(override_reason)) between 3 and 200),
   created_at      timestamptz not null default now(),
   constraint device_switches_membership_fk foreign key (gym_id, membership_id)
-    references public.gym_memberships (gym_id, id) on delete cascade,
+    references public.gym_memberships (gym_id, id) on delete restrict,
   constraint device_switches_override_has_reason check (not over_limit or override_reason is not null)
 );
 create index device_switches_gym_idx on public.device_switches (gym_id, created_at desc);
 create index device_switches_membership_idx on public.device_switches (membership_id, created_at desc);
+create index device_switches_from_device_idx on public.device_switches (from_device_id);
+create index device_switches_to_device_idx on public.device_switches (to_device_id);
+
+-- -----------------------------------------------------------------------------
+-- Device pairing codes (server-only). A device registered through the W2 API
+-- gets a short-lived code shown ONLY on that device. Approving it (from the
+-- member's trusted device, or by staff after an in-person check) requires that
+-- code, so approval is bound to one specific physical device. Pending rows
+-- created any other way (e.g. W1's direct PostgREST insert) have no pairing
+-- and can never be approved. Only a salted digest of the code is stored.
+-- -----------------------------------------------------------------------------
+create table public.device_pairings (
+  device_id       uuid primary key references public.device_registrations (id) on delete cascade,
+  gym_id          uuid not null,
+  membership_id   uuid not null,
+  code_hash       text not null check (code_hash ~ '^[A-Za-z0-9_-]{43}$'),
+  failed_attempts integer not null default 0 check (failed_attempts between 0 and 100),
+  expires_at      timestamptz not null,
+  created_at      timestamptz not null default now(),
+  constraint device_pairings_membership_fk foreign key (gym_id, membership_id)
+    references public.gym_memberships (gym_id, id) on delete cascade
+);
+create index device_pairings_membership_idx on public.device_pairings (membership_id, expires_at);
+create index device_pairings_gym_idx on public.device_pairings (gym_id);
 
 -- -----------------------------------------------------------------------------
 -- Rate limiting (private, server-only). Buckets are opaque digests computed by
@@ -88,9 +115,12 @@ create index rate_limit_counters_window_idx on private.rate_limit_counters (wind
 alter table private.rate_limit_counters enable row level security;
 revoke all on private.rate_limit_counters from public, anon, authenticated, service_role;
 
--- Returns 0 when the hit is allowed, otherwise seconds until the window resets.
-create function private.rate_limit_hit(p_bucket text, p_limit integer, p_window_seconds integer)
-returns integer
+-- Counts one hit. Returns the hit count in the current window and, when over
+-- the limit, the seconds until the window resets (0 when allowed). The caller
+-- audits only the first denial of a window (hits = limit + 1), so a flood does
+-- not grow audit_events without bound.
+create function private.rate_limit_hit(p_bucket text, p_limit integer, p_window_seconds integer,
+                                       out retry_after integer, out hits integer)
 language plpgsql security definer
 set search_path = ''
 as $$
@@ -114,10 +144,10 @@ begin
     delete from private.rate_limit_counters where window_start < v_now - interval '1 day';
   end if;
 
-  if v_hits > p_limit then
-    return greatest(1, ceil(extract(epoch from (v_start + v_window - v_now)))::integer);
-  end if;
-  return 0;
+  hits := v_hits;
+  retry_after := case when v_hits > p_limit
+                      then greatest(1, ceil(extract(epoch from (v_start + v_window - v_now)))::integer)
+                      else 0 end;
 end
 $$;
 
@@ -196,6 +226,7 @@ create trigger device_switches_audit after insert on public.device_switches
 alter table public.gym_join_tokens         enable row level security;
 alter table public.gym_onboarding_settings enable row level security;
 alter table public.device_switches         enable row level security;
+alter table public.device_pairings         enable row level security; -- no client policies: server-only
 
 -- Join-token metadata (never the digest) is visible to the gym's owners/admins.
 create policy gym_join_tokens_select_admin on public.gym_join_tokens
@@ -222,7 +253,7 @@ create policy device_switches_select on public.device_switches
 -- -----------------------------------------------------------------------------
 -- Privileges (undo Supabase defaults, then grant exactly what policies need)
 -- -----------------------------------------------------------------------------
-revoke all on public.gym_join_tokens, public.gym_onboarding_settings, public.device_switches
+revoke all on public.gym_join_tokens, public.gym_onboarding_settings, public.device_switches, public.device_pairings
   from public, anon, authenticated, service_role;
 
 grant select (id, gym_id, status, created_by, expires_at, created_at, rotated_at, revoked_at, updated_at)
@@ -234,6 +265,7 @@ grant select on public.device_switches to authenticated;
 
 grant select, insert, update on public.gym_join_tokens, public.gym_onboarding_settings to service_role;
 grant select, insert on public.device_switches to service_role;
+grant select, insert, update, delete on public.device_pairings to service_role;
 
 revoke all on function
   private.rate_limit_hit(text, integer, integer),

@@ -74,11 +74,27 @@ export const DEVICE_DENIAL_COPY: Record<DeviceDenialReason, string> = {
   no_device_presented: 'This browser is not set up for your Gymplus pass yet. Register this device to continue.',
   device_not_registered: 'This device is not registered. Register it, then ask reception to approve it if needed.',
   device_pending_approval:
-    'This device is waiting for approval. Approve it from your current phone, or ask reception to verify you in person.',
+    'This device is waiting for approval. Enter the code shown here on your current phone, or show it to reception with your ID.',
   device_revoked: 'This device was removed from your account. Ask reception to set up a new device.',
   device_mismatch:
-    'Your pass is linked to a different device. Approve this one from that device, or ask reception to recover your account.',
+    'Your pass is linked to a different device. Register this one, then approve it with its code from that device or at reception.',
 };
+
+/**
+ * Pairing code shown ONLY on a newly registered (pending) device. Entering it
+ * on the member's trusted device, or giving it to reception, approves exactly
+ * that device. 8 symbols from an unambiguous alphabet (~39 bits), displayed as
+ * XXXX-XXXX, valid for 10 minutes, burnt after 5 wrong attempts.
+ */
+export const PAIRING_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
+const PAIRING_CODE_RE = /^[ABCDEFGHJKMNPQRSTVWXYZ23456789]{8}$/;
+
+/** Uppercases and strips separators; returns null when the input cannot be a code. */
+export function normalizePairingCode(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 20) return null;
+  const code = raw.toUpperCase().replace(/[\s-]/g, '');
+  return PAIRING_CODE_RE.test(code) ? code : null;
+}
 
 export const DEVICE_REGISTRATION_OUTCOMES = ['trusted_first_device', 'pending_approval', 'already_trusted', 'already_pending'] as const;
 export type DeviceRegistrationOutcome = (typeof DEVICE_REGISTRATION_OUTCOMES)[number];

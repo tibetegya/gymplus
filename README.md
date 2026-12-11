@@ -40,8 +40,10 @@ npm run db:reset # apply shim + migrations + seed only, print the connection URL
 
 ## Secrets
 
-`SUPABASE_JWT_SECRET` (verifies Supabase access tokens) is server-only and
-loaded only in `src/server/onboarding/auth.ts`.
+The onboarding API verifies Supabase access tokens against the project JWKS
+(`SUPABASE_URL`, issuer `$SUPABASE_URL/auth/v1`). The optional legacy
+`SUPABASE_JWT_SECRET` (HS256) is server-only and loaded only in
+`src/server/onboarding/auth.ts`.
 
 `SUPABASE_SERVICE_ROLE_KEY` bypasses RLS and is **server-only**: it is read only
 in `src/server/env.ts`, wrapped so it never prints, and lint/tests fail if any

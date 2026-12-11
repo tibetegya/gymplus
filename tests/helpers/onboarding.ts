@@ -1,15 +1,22 @@
 // Harness for W2 API tests. These flows COMMIT (join, rotate, devices), so each
 // test file gets its own clone of the template database built by
 // scripts/run-tests.ts and never disturbs the rolled-back W1 suite.
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { after } from 'node:test';
 import pg from 'pg';
-import { createHs256Verifier } from '../../src/server/onboarding/auth.ts';
+import { combineVerifiers, createHs256Verifier, createJwksVerifier, type Jwk } from '../../src/server/onboarding/auth.ts';
 import { createOnboardingApi, type ApiResponse } from '../../src/server/onboarding/api.ts';
 import type { RateLimits } from '../../src/server/onboarding/rate-limit.ts';
 import { SecretValue } from '../../src/server/env.ts';
 
 export const JWT_SECRET = 'w2-test-only-jwt-secret-0123456789abcdef';
+export const ISSUER = 'https://project.supabase.invalid/auth/v1';
+/** Test signing key published through an in-memory JWKS, like a Supabase project's ES256 key. */
+const SIGNING = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+export const SIGNING_KID = 'w2-test-es256';
+export const TEST_JWKS: { keys: Jwk[] } = {
+  keys: [{ ...(SIGNING.publicKey.export({ format: 'jwk' }) as Jwk), kid: SIGNING_KID, alg: 'ES256', use: 'sig' }],
+};
 export const APP_ORIGIN = 'https://app.gymplus.invalid';
 export const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -44,10 +51,15 @@ export async function freshDatabase(): Promise<pg.Pool> {
   return pool;
 }
 
-export function mintJwt(sub: string, claims: Record<string, unknown> = {}, secret = JWT_SECRET): string {
+/**
+ * Mints a Supabase-style access token. Default: ES256 with the test JWKS key.
+ * Passing a string as the third argument signs a LEGACY HS256 token with it.
+ */
+export function mintJwt(sub: string, claims: Record<string, unknown> = {}, hs256Secret?: string): string {
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const header = enc({ alg: 'HS256', typ: 'JWT' });
+  const header = enc(hs256Secret ? { alg: 'HS256', typ: 'JWT' } : { alg: 'ES256', typ: 'JWT', kid: SIGNING_KID });
   const payload = enc({
+    iss: ISSUER,
     sub,
     aud: 'authenticated',
     role: 'authenticated',
@@ -55,8 +67,11 @@ export function mintJwt(sub: string, claims: Record<string, unknown> = {}, secre
     exp: Math.floor(Date.now() / 1000) + 3600,
     ...claims,
   });
-  const sig = createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
-  return `${header}.${payload}.${sig}`;
+  const input = `${header}.${payload}`;
+  const sig = hs256Secret
+    ? createHmac('sha256', hs256Secret).update(input).digest('base64url')
+    : sign('sha256', Buffer.from(input), { key: SIGNING.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+  return `${input}.${sig}`;
 }
 
 /** Creates a fresh Supabase-style auth user (as Supabase Auth would on sign-up). */
@@ -82,9 +97,13 @@ export interface CallOptions {
 export function harness(pool: pg.Pool, limits: Partial<RateLimits> = {}) {
   const api = createOnboardingApi({
     pool,
-    verifier: createHs256Verifier(new SecretValue(JWT_SECRET)),
+    verifier: combineVerifiers({
+      jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
+      hs256: createHs256Verifier(new SecretValue(JWT_SECRET), { issuer: ISSUER }),
+    }),
     appOrigin: APP_ORIGIN,
-    limits,
+    // Fixtures rotate tokens for every new member; the admin limit has its own test.
+    limits: { token_admin_user: { limit: 10_000, windowSeconds: 600 }, ...limits },
     onUnexpectedError: (error) => console.error('unexpected API error:', error),
   });
   const call = (method: string, path: string, o: CallOptions = {}): Promise<ApiResponse> => {
