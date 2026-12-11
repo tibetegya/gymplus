@@ -27,6 +27,8 @@ export const DEFAULT_RATE_LIMITS = {
   staff_recovery_user: { limit: 10, windowSeconds: 3600 },
   /** Join-token rotate/revoke, per acting owner/admin. */
   token_admin_user: { limit: 10, windowSeconds: 600 },
+  /** W3 workout sync (push and pull), per user. Generous: an outbox drains in batches after reconnecting. */
+  workout_user: { limit: 240, windowSeconds: 600 },
 } satisfies Record<string, RateLimitRule>;
 
 export type RateLimitName = keyof typeof DEFAULT_RATE_LIMITS;
