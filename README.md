@@ -20,6 +20,9 @@ reconciliation.
 - P1 sales lead pipeline (separate `sales` schema, human-reviewed, no outreach):
   [docs/leads/P1_LEAD_PIPELINE.md](docs/leads/P1_LEAD_PIPELINE.md). **P1 is a non-blocking
   internal track: the thin member pilot and W2–W5 do not depend on it.**
+- W4 reception access (server-issued single-use QR challenges, atomic tenant-scoped decision,
+  append-only access records, minimal realtime receptionist feed, non-authoritative live pass):
+  [docs/adr/0004-w4-reception-access.md](docs/adr/0004-w4-reception-access.md)
 
 ## Layout
 
@@ -34,6 +37,7 @@ src/server/onboarding/ W2 API: auth handoff, join tokens, directory, home, devic
 src/domain/workouts.ts, workout-outbox.ts, exercise-*.ts   W3 client-safe contracts + offline outbox
 src/server/workouts/   W3 API: openGym catalogue adapter, workout sync/reconciliation
 src/server/leads/      P1: Places API adapter, ingestion pipeline, review/opt-out/retention
+src/server/access/     W4 API: reception desks/challenges, check-in, receptionist feed, live pass
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
 tests/api/             W2/W3 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
@@ -56,6 +60,10 @@ The onboarding API verifies Supabase access tokens against the project JWKS
 (`SUPABASE_URL`, issuer `$SUPABASE_URL/auth/v1`). The optional legacy
 `SUPABASE_JWT_SECRET` (HS256) is server-only and loaded only in
 `src/server/onboarding/auth.ts`.
+
+The W4 live pass needs `GYMPLUS_PASS_KEY` (≥ 32 random characters, server-only,
+loaded only in `src/server/access/config.ts`). It only makes the displayed pass
+code unpredictable; it is never an access credential.
 
 `SUPABASE_SERVICE_ROLE_KEY` bypasses RLS and is **server-only**: it is read only
 in `src/server/env.ts`, wrapped so it never prints, and lint/tests fail if any

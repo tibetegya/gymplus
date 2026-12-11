@@ -2,6 +2,7 @@
 // imported explicitly by server code.
 export * from './domain/states.ts';
 export * from './domain/redaction.ts';
+export * from './domain/access.ts';
 export * from './domain/onboarding.ts';
 export * from './domain/workouts.ts';
 export * from './domain/workout-outbox.ts';
