@@ -4,9 +4,12 @@ Uganda-focused multi-tenant Gym OS pilot. This repository currently holds the
 **W1 foundation**: identity, gym memberships and roles, tenancy with
 PostgreSQL row-level security, server-authoritative entitlements,
 provider-independent transaction states, device registrations and an
-append-only audit trail.
+append-only audit trail; and **W2 onboarding**: gym join by QR token or
+directory, Supabase Auth handoff, tenant theming/configuration, role-aware
+onboarding, and explicit device registration, replacement and recovery.
 
 - Architecture & access matrix: [docs/adr/0001-w1-foundation-stack-and-tenancy.md](docs/adr/0001-w1-foundation-stack-and-tenancy.md)
+- W2 onboarding (API, join tokens, devices, contracts for W3/W4): [docs/adr/0002-w2-onboarding-join-theming-devices.md](docs/adr/0002-w2-onboarding-join-theming-devices.md)
 - openGym / AGPL / exercise-media boundary: [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md)
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
@@ -14,11 +17,13 @@ append-only audit trail.
 
 ```
 supabase/migrations/   SQL schema, RLS policies, triggers (Supabase-compatible)
-supabase/seed/         reproducible two-gym fixture
+supabase/seed/         reproducible two-gym fixture (+ W2 onboarding settings/themes)
 supabase/tests/        plain-Postgres shim for Supabase roles/auth (tests only)
 src/domain/            client-safe contracts (states, redaction, media inventory)
 src/server/            server-only code (secrets, caller context, tenant scope, audit)
+src/server/onboarding/ W2 API: auth handoff, join tokens, directory, home, devices
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
+tests/api/             W2 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
 ```
 
@@ -34,6 +39,9 @@ npm run db:reset # apply shim + migrations + seed only, print the connection URL
 ```
 
 ## Secrets
+
+`SUPABASE_JWT_SECRET` (verifies Supabase access tokens) is server-only and
+loaded only in `src/server/onboarding/auth.ts`.
 
 `SUPABASE_SERVICE_ROLE_KEY` bypasses RLS and is **server-only**: it is read only
 in `src/server/env.ts`, wrapped so it never prints, and lint/tests fail if any
