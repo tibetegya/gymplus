@@ -6,9 +6,11 @@
 -- reception_events append-only trigger is replaced by a guard that still
 -- rejects every UPDATE/DELETE, except the single erasure path below. That
 -- path may only blank member_display_name, and only inside
--- private.erase_member_personal_data(). No table, policy, grant or public
--- function changes. Every new function is in the non-exposed private schema,
--- has search_path = '', and is executable by service_role only.
+-- private.erase_member_personal_data(). No existing table, policy, grant or
+-- public function changes. One new table, private.erasure_tombstones, records
+-- each erased account (auth uuid + ticket ref only) so a join cannot recreate
+-- access for an erased person. Every new function is in the non-exposed
+-- private schema, has search_path = '', and is executable by service_role only.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -214,6 +216,39 @@ drop trigger reception_events_append_only on public.reception_events;
 create trigger reception_events_append_only before update or delete on public.reception_events
   for each row execute function private.guard_reception_event_change();
 
+-- Erasure tombstones: one row per erased account. Holds no PII (the auth uuid
+-- is the pseudonymous key the erasure must keep honouring, plus the ticket
+-- ref). Written only by erase_member_personal_data(); read by lock_member().
+-- A restore from an older backup loses newer rows, which is why the ops CLI
+-- also appends every erasure to an off-database ledger and the restore
+-- runbook replays it (OPERATIONS.md §6, `npm run ops -- erasures replay`).
+create table private.erasure_tombstones (
+  user_id uuid primary key,
+  request_ref text not null check (request_ref ~ '^[A-Za-z0-9._-]{3,64}$'),
+  erased_at timestamptz not null default now()
+);
+alter table private.erasure_tombstones enable row level security;
+revoke all on table private.erasure_tombstones from public, anon, authenticated, service_role;
+
+-- Per-member advisory lock shared by erasure and join. Whichever transaction
+-- takes it second sees the first one's committed result: a join that waits
+-- behind an erasure is refused (the tombstone is visible), and an erasure that
+-- waits behind a join ends the membership that join created. Returns true
+-- when the member has been erased. Transaction-scoped; call it first.
+create function private.lock_member(p_user_id uuid)
+returns boolean
+language plpgsql volatile security definer
+set search_path = ''
+as $$
+begin
+  if p_user_id is null then
+    raise exception 'user id required' using errcode = 'invalid_parameter_value';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('gymplus.member:' || p_user_id::text, 0));
+  return exists (select 1 from private.erasure_tombstones t where t.user_id = p_user_id);
+end
+$$;
+
 create function private.erase_member_personal_data(p_user_id uuid, p_request_ref text)
 returns jsonb
 language plpgsql security definer
@@ -236,7 +271,12 @@ begin
       using errcode = 'invalid_parameter_value';
   end if;
 
-  -- Serialise with concurrent joins, device calls and check-ins of this user.
+  -- Serialise with concurrent joins (shared advisory lock: a join that commits
+  -- first is seen and ended below; one that waits sees the tombstone), and with
+  -- device calls and check-ins of this user (membership row locks).
+  perform private.lock_member(p_user_id);
+  insert into private.erasure_tombstones (user_id, request_ref) values (p_user_id, p_request_ref)
+  on conflict (user_id) do nothing;
   perform 1 from public.gym_memberships m where m.user_id = p_user_id for update;
 
   update public.gym_memberships m
@@ -291,6 +331,30 @@ begin
 end
 $$;
 
+-- Read-only erasure check for the ops CLI and the restore runbook: what, if
+-- anything, of an erased member is still present or usable. Counts and
+-- booleans only. All-zero/false with tombstoned = true means the erasure holds.
+create function private.erasure_status(p_user_id uuid)
+returns jsonb
+language sql stable security definer
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'tombstoned', exists (select 1 from private.erasure_tombstones t where t.user_id = p_user_id),
+    'profile_pii', exists (select 1 from public.profiles p
+                            where p.id = p_user_id and (p.full_name is not null or p.phone_e164 is not null)),
+    'open_memberships', (select count(*) from public.gym_memberships m
+                          where m.user_id = p_user_id and m.status <> 'ended'),
+    'live_entitlements', (select count(*) from public.subscriptions s join public.gym_memberships m on m.id = s.membership_id
+                           where m.user_id = p_user_id and s.status <> 'cancelled'),
+    'usable_devices', (select count(*) from public.device_registrations d join public.gym_memberships m on m.id = d.membership_id
+                        where m.user_id = p_user_id and (d.status <> 'revoked' or d.label is not null)),
+    'pairings', (select count(*) from public.device_pairings x join public.gym_memberships m on m.id = x.membership_id
+                  where m.user_id = p_user_id),
+    'reception_display_names', (select count(*) from public.reception_events e join public.access_decisions a on a.id = e.decision_id
+                                 where a.user_id = p_user_id and e.member_display_name is not null))
+$$;
+
 -- -----------------------------------------------------------------------------
 -- Privileges: service_role only (the server and the ops scripts).
 -- -----------------------------------------------------------------------------
@@ -298,10 +362,14 @@ revoke all on function
   private.pilot_metrics(uuid, timestamptz, timestamptz),
   private.purge_operational_state(timestamptz),
   private.guard_reception_event_change(),
-  private.erase_member_personal_data(uuid, text)
+  private.lock_member(uuid),
+  private.erase_member_personal_data(uuid, text),
+  private.erasure_status(uuid)
   from public, anon, authenticated, service_role;
 grant execute on function
   private.pilot_metrics(uuid, timestamptz, timestamptz),
   private.purge_operational_state(timestamptz),
-  private.erase_member_personal_data(uuid, text)
+  private.lock_member(uuid),
+  private.erase_member_personal_data(uuid, text),
+  private.erasure_status(uuid)
   to service_role;

@@ -47,6 +47,36 @@ test('the gate states that main has no UI or HTTP entrypoint, and package.json a
   assert.match(flat(reception), /not built yet/);
 });
 
+test('the gate opens with an explicit "Pilot go-live: BLOCKED" headline while any manual check is unsigned', () => {
+  const firstLines = gate.split('\n').slice(0, 12).join('\n');
+  const rows = gate.split('\n').filter((l) => /^\| M-[A-Z-]+ \|/.test(l));
+  const unsigned = rows.filter((l) => / pending \|/.test(l));
+  if (unsigned.length > 0) {
+    assert.match(firstLines, /\*\*Pilot go-live: BLOCKED\.\*\*/, 'headline must say go-live is BLOCKED while M-* rows are pending');
+    assert.match(gate, /\| \*\*Pilot go-live\*\* \| \*\*BLOCKED\*\*/);
+  }
+  assert.doesNotMatch(gate, /go-live: (READY|APPROVED|GO)\b/i);
+});
+
+test('every manual check has a named owner and dated execution and sign-off fields, and every cited M-* check exists', () => {
+  const rows = gate.split('\n').filter((l) => /^\| M-[A-Z-]+ \|/.test(l));
+  assert.equal(rows.length, 15);
+  const ids = rows.map((l) => l.split('|')[1]!.trim());
+  for (const row of rows) {
+    const cells = row.split('|').slice(1, -1).map((c) => c.trim());
+    assert.equal(cells.length, 7, row);
+    const [id, , owner, performer, executed, signed, status] = cells as [string, string, string, string, string, string, string];
+    assert.equal(owner, '`tibetegya`', `${id}: accountable owner must be named`);
+    assert.ok(performer.length > 3, `${id}: performed-by role missing`);
+    for (const [field, value] of [['executed on', executed], ['signed off', signed]] as const) {
+      assert.ok(value === 'pending' || /\d{4}-\d{2}-\d{2}/.test(value), `${id}: ${field} must be "pending" or carry a YYYY-MM-DD date, got "${value}"`);
+    }
+    assert.ok(status === '**Go-live blocker**' || /signed/i.test(status), `${id}: status`);
+  }
+  const cited = new Set([...gate.matchAll(/\bM-[A-Z][A-Z-]*[A-Z]\b/g)].map((m) => m[0]));
+  for (const id of cited) assert.ok(ids.includes(id), `${id} is cited but has no manual-check row`);
+});
+
 test('runbooks cover every required topic', () => {
   for (const topic of [/Onboarding a new member/, /Device recovery/, /Daily check-in/, /Refusals/, /live pass/i, /Outages and recovery/, /Escalation/, /erasure/i, /Rehearsal script/]) {
     assert.match(reception, topic, `receptionist runbook lacks ${topic}`);

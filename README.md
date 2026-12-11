@@ -28,7 +28,8 @@ reconciliation.
   deterministic rehearsal seed, migration and backup/restore verification):
   [docs/adr/0005-w5-pilot-hardening.md](docs/adr/0005-w5-pilot-hardening.md)
 - **Release gate** (every Phase 1 acceptance criterion → tests + manual checks):
-  [docs/release/PHASE1_RELEASE_GATE.md](docs/release/PHASE1_RELEASE_GATE.md)
+  [docs/release/PHASE1_RELEASE_GATE.md](docs/release/PHASE1_RELEASE_GATE.md).
+  **Pilot go-live: BLOCKED** until the PWA shell and entrypoint exist and every manual check is signed off
 - Runbooks: [receptionist pilot](docs/runbooks/RECEPTIONIST_PILOT_RUNBOOK.md),
   [operations](docs/runbooks/OPERATIONS.md) (setup, configuration, observability, backup/restore,
   retention and erasure, support, incidents, openGym/AGPL/media release checklist)
@@ -72,7 +73,9 @@ npm test         # fresh DB (docker postgres:16-alpine, or $DATABASE_URL) + all 
 npm run db:reset # apply shim + migrations + seed only, print the connection URL
 npm run db:reset -- --rehearsal   # ...plus the W5 rehearsal gyms
 npm run db:verify                 # migration ordering + pg_dump/pg_restore round trip (also in CI)
-OPS_DATABASE_URL=... npm run ops -- metrics --gym <slug> | purge | erase --user <uuid> --ref <ticket> --confirm
+OPS_DATABASE_URL=... npm run ops -- metrics --gym <slug> | purge
+OPS_DATABASE_URL=... OPS_ERASURE_LEDGER=... npm run ops -- erase --user <uuid> --ref <ticket> --confirm
+OPS_DATABASE_URL=... OPS_ERASURE_LEDGER=... npm run ops -- erasures replay --confirm | erasures verify   # after any restore
 ```
 
 ## Secrets

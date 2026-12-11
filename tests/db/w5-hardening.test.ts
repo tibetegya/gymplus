@@ -53,7 +53,27 @@ describe('catalog-wide privilege boundary', () => {
       await rejects(caller, `select private.pilot_metrics($1, now() - interval '1 day', now())`, [GYM_A], '42501', PERMISSION_DENIED);
       await rejects(caller, `select private.purge_operational_state()`, [], '42501', PERMISSION_DENIED);
       await rejects(caller, `select private.erase_member_personal_data($1, 'TICKET-1')`, [U.memberA], '42501', PERMISSION_DENIED);
+      await rejects(caller, `select private.lock_member($1)`, [U.memberA], '42501', PERMISSION_DENIED);
+      await rejects(caller, `select private.erasure_status($1)`, [U.memberA], '42501', PERMISSION_DENIED);
+      await rejects(caller, `select count(*) from private.erasure_tombstones`, [], '42501', PERMISSION_DENIED);
     }
+  });
+
+  test('erasure writes a PII-free tombstone that erasure_status and lock_member report', async () => {
+    await as(service, async (c) => {
+      const before = (await c.query(`select private.erasure_status($1) as s`, [U.memberA])).rows[0].s;
+      assert.equal(before.tombstoned, false);
+      assert.equal(before.profile_pii, true);
+      assert.equal((await c.query(`select private.lock_member($1) as e`, [U.memberA])).rows[0].e, false);
+      await c.query(`select private.erase_member_personal_data($1, 'DPR-2026-010')`, [U.memberA]);
+      const after = (await c.query(`select private.erasure_status($1) as s`, [U.memberA])).rows[0].s;
+      assert.deepEqual(after, {
+        tombstoned: true, profile_pii: false, open_memberships: 0, live_entitlements: 0, usable_devices: 0, pairings: 0, reception_display_names: 0,
+      });
+      assert.equal((await c.query(`select private.lock_member($1) as e`, [U.memberA])).rows[0].e, true);
+      const cols = (await asOwner(c, `select column_name from information_schema.columns where table_schema = 'private' and table_name = 'erasure_tombstones' order by ordinal_position`)).rows;
+      assert.deepEqual(cols.map((r) => r.column_name), ['user_id', 'request_ref', 'erased_at']);
+    });
   });
 
   test('every table in public, private and sales has RLS enabled and no client TRUNCATE/DELETE', async () => {

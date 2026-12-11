@@ -35,9 +35,16 @@ explicit blocker for the live pilot, not for this PR.
   QR join, themed home, trusted device, catalogue, offline workout, reconnect
   (exactly once, duplicate retry shown as synced), reception QR, check-in,
   feed, live pass, then metrics.
-- `tests/api/w5-cross-tenant-matrix.test.ts` is a route-complete matrix. The
-  route list is **read from the source**, so a new route without matrix rows
-  fails CI. For every route it tries:
+- `tests/api/w5-cross-tenant-matrix.test.ts` is a route-complete matrix over
+  all **24** routes:
+  - the 23 request/response routes on the instrumented API handler;
+  - the W4 reception SSE stream, `GET /api/reception/stream`, probed over
+    real HTTP on its node:http handler behind `instrumentStream`.
+
+  The route list is **read from the source**: method + path literals in any
+  quote style. Every file that handles node:http requests must declare its
+  route that way (the stream's is the exported `RECEPTION_STREAM_ROUTE`). A
+  new route without matrix rows therefore fails CI. For every route it tries:
   - no token, a forged token and Basic auth;
   - an outsider, the other gym's member, admin and owner, an ended member,
     and a non-existent gym;
@@ -47,9 +54,23 @@ explicit blocker for the live pilot, not for this PR.
 
   Every response (200+ probes) is scanned for gym A markers and internal
   errors. Every response must be `no-store` and carry an `x-request-id`.
+  The stream also has its own test. A gym B tablet streams with
+  `desk_ref=<gym A desk>` while gym A admits a member. The gym B tablet gets
+  no event and no gym A data, and gym A's own tablet (the control) gets the
+  event.
+
+  The matrix found two stream gaps, now fixed:
+  - The stream answered every refusal (including `not_a_member_of_requested_gym`,
+    and internal errors) as a generic `403 forbidden`. It now uses the same
+    error contract as the request routes, and an unexpected failure is a
+    reported 500.
+  - It served any path it was mounted under. It now serves only its declared
+    route.
 - `tests/api/w5-concurrency.test.ts` covers four races: double-tapped joins,
   parallel first-device registration, a double-tapped scan, and two members
-  racing for one QR. It also covers erasure racing live access.
+  racing for one QR. It also covers erasure racing live access, and erasure
+  racing a new join to another gym (both lock orders deterministically, plus
+  a 20-round race).
 - `tests/db/w5-hardening.test.ts` pins the **catalog-wide** privilege
   boundary:
   - anon can execute no function in `public`, `private` or `sales`;
@@ -64,8 +85,10 @@ explicit blocker for the live pilot, not for this PR.
   person who already has a profile both missed the `FOR UPDATE` row and
   raced into `ON CONFLICT DO NOTHING`. The loser answered
   `409 join_conflict_retry` for a double tap. `joinGym` now re-reads the
-  committed row and answers `already_member`. The regression test failed 3/3
-  runs on the old code (`200…,201,409,409,409`) and passes on the new code.
+  committed row and answers `already_member`. The race is timing-dependent,
+  so the regression test fails intermittently on the old code, not every
+  run. It failed 16 of 20 runs in our measurement and 5 of 10 in review, with
+  statuses like `200…,201,409,409,409`. It passed 20 of 20 on the new code.
 - **Unbounded short-lived state.** A tablet issues a QR every ~20 s, which is
   about 4,300 challenge rows per desk per day. Rate-limit windows and expired
   pairing codes also accumulated (the rate-limit table only had a 1% random
@@ -152,6 +175,33 @@ that sets `member_display_name` to NULL, changes nothing else, and runs
 inside the erasure function, which sets a transaction-local flag. Clients and
 `service_role` still have no UPDATE grant on the table.
 
+**Erasure versus a concurrent join.** Locking the user's existing membership
+rows did not cover a join to a *new* gym that commits after the erasure's
+`UPDATE`. That join would leave an erased person with an active membership.
+Both paths now take one per-member advisory lock, `private.lock_member(user)`,
+first, so whichever comes second sees the other's committed result:
+- A join that waits behind an erasure sees the tombstone row in
+  `private.erasure_tombstones` (auth uuid + ticket ref, no PII) and is
+  refused with `403 account_erased`.
+- An erasure that waits behind a join ends the membership that join just
+  created.
+
+**Erasure versus restore.** A restore from a dump taken before an erasure
+brings back the person's PII and access, and loses the tombstone and audit
+rows written after the dump. So the record of an erasure cannot live only in
+the database:
+- `npm run ops -- erase` appends every erasure to an **off-database ledger**
+  (`OPS_ERASURE_LEDGER`, JSON lines of uuid + ticket ref + time, fsynced)
+  *before* it touches the database.
+- The restore runbook (OPERATIONS §6 step 3) requires
+  `ops -- erasures replay` and then `ops -- erasures verify` (exit 0) before
+  writers restart. Verify uses `private.erasure_status(user)`, which returns
+  counts and booleans only.
+- `tests/api/w5-erasure-restore.test.ts` proves this on two clones of the
+  same data. `db:verify` proves it over a real `pg_dump`/`pg_restore`: before
+  replay the restored desk would grant the erased member; after replay it
+  denies them.
+
 ### 5. Deterministic rehearsal data and backup/restore proof
 
 - `supabase/pilot/rehearsal_seed.sql` holds two isolated rehearsal gyms with
@@ -176,10 +226,13 @@ inside the erasure function, which sets a transaction-local flag. Clients and
   3. `pg_dump -Fc` → `pg_restore` into an empty database.
   4. Compares every table's row count and content digest (`public`,
      `private`, `sales`, `auth`).
-  5. Compares a schema digest of policies, RLS flags, grants, triggers (and
-     whether they are enabled), function bodies and the Realtime publication.
-  6. Proves the restored copy still enforces the append-only audit trail and
-     returns identical pilot metrics.
+  5. Compares a schema digest of policies, RLS flags, relation and column
+     grants, triggers (and whether they are enabled), function bodies,
+     constraints, indexes and the Realtime publication.
+  6. Proves the restored copy still enforces append-only `audit_events` and
+     `reception_events`, and returns identical pilot metrics.
+  7. Proves an erasure made after the dump survives the restore once the
+     ledger is replayed (see §4).
 
   It prints sizes and timings, which give a local RTO baseline.
 

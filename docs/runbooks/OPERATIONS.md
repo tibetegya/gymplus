@@ -43,6 +43,7 @@ point it, or any test command, at a production server.
 | `GYMPLUS_PASS_KEY` | server only | ≥ 32 random characters. It only makes the live-pass code unpredictable and is never an access credential. Rotating it changes the codes on screen; nothing else |
 | `OPENGYM_FORK_URL` | server only | Internal URL of the deployed AGPL fork service (see §10) |
 | `OPS_DATABASE_URL` | operator shell only | Direct connection for `npm run ops`. Use a role that can `set role service_role` |
+| `OPS_ERASURE_LEDGER` | operator shell only | Path of the off-database erasure ledger (JSON lines: auth uuid, ticket ref, time; no names or phones). Keep it on durable storage **outside the database and its dumps**, backed up with the same retention as the ticket tracker, mode 0600. Required by `ops -- erase` and `ops -- erasures` (§6 step 3, §7) |
 | `GOOGLE_PLACES_API_KEY`, `P1_PLACES_LIVE_SIGNOFF` | P1 only | Not needed for the member pilot (P1 is non-blocking) |
 
 Deployment contracts that the code cannot enforce for you:
@@ -113,6 +114,8 @@ Wire it once where the APIs are mounted (see ADR 0005 §3):
 ```ts
 const obs = createObservability();               // JSON lines on stdout -> your log shipper
 const api = instrumentApi(mountApis(onboardingApi, workoutApi, accessApi), obs, { surface: 'pilot' });
+// the reception SSE route is a node:http handler: same request id + http.request contract
+const stream = instrumentStream(accessApi.streamHandler(feed), obs, { route: RECEPTION_STREAM_ROUTE });
 // each API: onUnexpectedError: obs.unexpectedError('onboarding' | 'workouts' | 'access')
 // internal-only: GET /metrics -> obs.renderPrometheus()
 ```
@@ -158,7 +161,9 @@ they are manual check M-BACKUP.
 - **RTO ≤ 2 h** to a fresh database.
 - Keep dumps encrypted, off the database host, for 30 days. Dumps contain
   personal data: profiles and phone numbers. Restrict access to the
-  operators.
+  operators. **A dump taken before an erasure still holds that person's
+  data until the dump expires.** This is why every restore must replay the
+  erasure ledger (step 3 below) before service resumes.
 - **Restore drill before go-live and monthly**, into a scratch database, never
   over production.
 
@@ -172,21 +177,52 @@ they are manual check M-BACKUP.
    content digests across `public`, `private`, `sales` and `auth`, plus a
    schema digest of policies, RLS flags, grants, triggers and their enabled
    state, function bodies and the Realtime publication.
-4. It proves the restored audit trail is still append-only and that pilot
-   metrics match.
+   The schema digest also covers constraints (the unique keys behind
+   idempotency and the race fixes), indexes and column-level grants.
+4. It proves the restored `audit_events` and `reception_events` are still
+   append-only, and that pilot metrics match.
+5. It proves that **an erasure made after the dump survives the restore**:
+   - it erases a rehearsal member on the source, through the ledger;
+   - it shows the restored older copy still has that member's name,
+     membership and device, and that a desk scan there would be granted;
+   - it replays the ledger into the restored copy;
+   - it requires `erasures verify` to report 0 failures, and a desk scan by
+     that member to be denied.
 
-It prints `dump_bytes`, `dump_ms` and `restore_ms`.
+It prints `dump_bytes`, `dump_ms`, `restore_ms` and the `erasure_replay`
+evidence.
 
 **Production restore runbook:**
 
 1. Declare an incident (§9, SEV-1 if members cannot check in). Pause writers
    by stopping the API deployment, so the desk falls back to the manual list
-   (receptionist runbook §6).
+   (receptionist runbook §6). **Writers stay stopped until step 3 passes.**
 2. Pick the dump or PITR target. Restore into a **new** database:
    `createdb gymplus_restore && pg_restore --exit-on-error -d gymplus_restore <dump>`.
    On hosted Supabase, use the dashboard restore or PITR into a new project
    instead.
-3. Verify on the restored database:
+3. **Re-apply every erasure (mandatory, before anything can write or read
+   member data).** The restored database predates some erasures, so those
+   people's names, phones, devices and active memberships are back, and with
+   them their access. Any `privacy.member_erased` audit rows written after
+   the restore point are gone too. Do not rely on them. Use the
+   off-database ledger:
+   1. Make sure the ledger (`OPS_ERASURE_LEDGER`) holds every erasure ticket
+      closed in the tracker. If the tracker has a ticket the ledger lacks
+      (an erasure done outside the CLI), append it with
+      `npm run ops -- erase --user <uuid> --ref <ticket> --confirm` against
+      the restored database. That both records it and applies it.
+   2. Run
+      `OPS_DATABASE_URL=<restored db> npm run ops -- erasures replay --confirm`.
+      It re-runs the erasure for every ledger entry (idempotent) and then
+      verifies them.
+   3. Run `OPS_DATABASE_URL=<restored db> npm run ops -- erasures verify`.
+      **It must exit 0**, with `holding` equal to `checked`. Exit 1 lists the
+      tickets whose data or access is still present. Fix those and run it
+      again. Do not continue to step 4 while it fails.
+   4. Re-do the Auth-identity step (§7 step 4) for any ticket closed after
+      the restore point, if the Auth project was restored as well.
+4. Verify on the restored database:
    - the §3 post-deploy queries;
    - `select count(*) from public.audit_events` against the last known
      figure;
@@ -194,9 +230,9 @@ It prints `dump_bytes`, `dump_ms` and `restore_ms`.
      `begin; update public.audit_events set action = 'x.y' where id = (select id from public.audit_events limit 1); rollback;`
      and expect the error `audit_events is append-only`;
    - `npm run ops -- metrics --gym <slug>` against yesterday's figures.
-4. Point the API at the restored database, start it, and run a test check-in
+5. Point the API at the restored database, start it, and run a test check-in
    at the desk.
-5. Record what was lost between the restore point and the incident. Workout
+6. Record what was lost between the restore point and the incident. Workout
    events still queued on phones re-sync automatically (the outbox is
    idempotent). Check-ins after the restore point are gone from the ledger;
    reconcile them from the paper fallback list.
@@ -212,7 +248,8 @@ It prints `dump_bytes`, `dump_ms` and `restore_ms`.
 | `audit_events`, `access_decisions`, `reception_events`, `device_switches`, `workout_events`, `transactions` | life of the pilot plus the period the owner sets for evidence and finance (manual check M-RETENTION) | append-only; never deleted by the app. Erasure removes identity, not rows |
 | Profiles (name, phone), device labels | while the person is a member | member erasure (below) |
 | P1 Places cache | ≤ 30 days | `npm run leads:purge` / pg_cron (P1 runbook) |
-| Database dumps | 30 days | backup tooling |
+| Database dumps | 30 days | backup tooling. A dump keeps an erased person's data until it expires; every restore replays the erasure ledger (§6 step 3) |
+| Erasure ledger (`OPS_ERASURE_LEDGER`) and `private.erasure_tombstones` | as long as any backup older than the newest erasure can still be restored, and at least as long as the ticket tracker | never deleted by the app; holds auth uuids and ticket refs only |
 
 ### Member erasure procedure
 
@@ -226,8 +263,12 @@ runbook §8).
 2. Find the auth user id from Supabase Auth (dashboard or admin API) using
    the identity you verified.
 3. Run
-   `OPS_DATABASE_URL=… npm run ops -- erase --user <uuid> --ref DPR-2027-004 --confirm`.
-   In one transaction it:
+   `OPS_DATABASE_URL=… OPS_ERASURE_LEDGER=… npm run ops -- erase --user <uuid> --ref DPR-2027-004 --confirm`.
+   It first appends `{user_id, request_ref, recorded_at}` to the
+   off-database erasure ledger (fsynced). If that write fails, nothing is
+   erased and the command exits 1. Then, in one transaction, it:
+   - takes the per-member lock it shares with joins and records a tombstone
+     (`private.erasure_tombstones`);
    - ends every membership, so access stops at once;
    - cancels live plans, revokes devices, clears device labels and deletes
      pairing codes;
@@ -236,6 +277,21 @@ runbook §8).
    - writes one `privacy.member_erased` audit row per gym.
 
    It prints counts only.
+
+   **Concurrent joins.** Erasure and `POST /api/join` take the same per-member
+   advisory lock (`private.lock_member`), so one of them always waits for the
+   other:
+   - If a join was mid-way when the erasure started, the erasure waits for
+     it to commit, then ends that new membership too.
+   - If the erasure got the lock first, the join waits, sees the tombstone
+     and is refused with `403 account_erased`.
+   - The tombstone also refuses any later join by the same account, to any
+     gym.
+   - `tests/api/w5-concurrency.test.ts` covers both orders and a 20-round
+     race.
+
+   Confirm with `npm run ops -- erasures verify`. It checks every ledger
+   entry against the live database.
 4. Remove the Auth identity: Supabase Auth admin "update user" to clear the
    phone, replace the email with `erased+<uuid>@invalid`, and ban the user.
    **Do not hard-delete** the auth user. Ledgers reference the membership

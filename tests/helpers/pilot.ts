@@ -3,8 +3,9 @@
 // the fixture database. This is the composition a deployment serves.
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
-import { createAccessApi, mountApis } from '../../src/server/access/api.ts';
-import { createObservability, instrumentApi, type LogRecord } from '../../src/server/observability.ts';
+import { createAccessApi, mountApis, RECEPTION_STREAM_ROUTE } from '../../src/server/access/api.ts';
+import type { ReceptionFeed, StreamOptions } from '../../src/server/access/feed.ts';
+import { createObservability, instrumentApi, instrumentStream, type LogRecord } from '../../src/server/observability.ts';
 import { combineVerifiers, createJwksVerifier } from '../../src/server/onboarding/auth.ts';
 import { createOnboardingApi, type ApiResponse } from '../../src/server/onboarding/api.ts';
 import { createWorkoutApi } from '../../src/server/workouts/api.ts';
@@ -26,6 +27,11 @@ export function pilotHarness(pool: pg.Pool) {
       log(error);
     };
   };
+  const access = createAccessApi({
+    pool, verifier, appOrigin: APP_ORIGIN, passKey: PASS_KEY,
+    limits: { check_in_user: { limit: 10_000, windowSeconds: 60 }, bad_challenge_user: { limit: 10_000, windowSeconds: 600 } },
+    onUnexpectedError: onUnexpected('access'),
+  });
   const api = instrumentApi(
     mountApis(
       createOnboardingApi({
@@ -34,11 +40,7 @@ export function pilotHarness(pool: pg.Pool) {
         onUnexpectedError: onUnexpected('onboarding'),
       }),
       createWorkoutApi({ pool, verifier, catalog: staticCatalog(), onUnexpectedError: onUnexpected('workouts') }),
-      createAccessApi({
-        pool, verifier, appOrigin: APP_ORIGIN, passKey: PASS_KEY,
-        limits: { check_in_user: { limit: 10_000, windowSeconds: 60 }, bad_challenge_user: { limit: 10_000, windowSeconds: 600 } },
-        onUnexpectedError: onUnexpected('access'),
-      }),
+      access,
     ),
     obs,
     { surface: 'pilot' },
@@ -62,7 +64,11 @@ export function pilotHarness(pool: pg.Pool) {
     },
   });
 
-  return { api, call, obs, records, unexpected, transportFor };
+  /** The W4 SSE route as a deployment serves it: node:http, behind instrumentStream. */
+  const streamHandler = (feed: ReceptionFeed, options?: StreamOptions) =>
+    instrumentStream(access.streamHandler(feed, options), obs, { route: RECEPTION_STREAM_ROUTE, surface: 'pilot-stream' });
+
+  return { api, access, call, obs, records, unexpected, transportFor, streamHandler };
 }
 
 export const idem = (): string => randomBytes(16).toString('base64url');

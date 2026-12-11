@@ -57,6 +57,14 @@ export async function joinGym(pool: Pool, userId: string, request: JoinRequest):
       }
       if (!gym) throw new InvalidJoinTokenError('gym_inactive', gymId);
 
+      // W5: take the per-member lock shared with erase_member_personal_data()
+      // before touching memberships. If an erasure committed first we see its
+      // tombstone and refuse; if this join commits first, the waiting erasure
+      // sees and ends the membership created here. Either order leaves an
+      // erased person with no active membership.
+      const lock = await c.query<{ erased: boolean }>('select private.lock_member($1) as erased', [userId]);
+      if (lock.rows[0]?.erased) throw new OnboardingError(403, 'account_erased');
+
       // The authenticated identity must exist in Supabase Auth: the profiles ->
       // auth.users foreign key rejects a validly signed token for a deleted user.
       try {

@@ -17,9 +17,11 @@
 //   const obs = createObservability();                       // JSON lines on stdout
 //   const api = instrumentApi(combineApis(onboarding, workouts, access), obs);
 //   createOnboardingApi({ ..., onUnexpectedError: obs.unexpectedError('onboarding') });
+//   http.createServer(instrumentStream(access.streamHandler(feed), obs, { route: RECEPTION_STREAM_ROUTE }))
 //   GET /metrics (internal network only) -> obs.renderPrometheus()
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { redactText } from '../domain/redaction.ts';
 import type { ApiRequest, ApiResponse } from './onboarding/api.ts';
 
@@ -315,6 +317,66 @@ export function instrumentApi(
       return { ...res, headers, body: { ...body, request_id: requestId } };
     }
     return { ...res, headers };
+  };
+}
+
+/**
+ * Wraps a node:http handler (the W4 reception SSE stream) with the same
+ * contract as instrumentApi: an `x-request-id` header on every response and
+ * one `http.request` event once the authorization decision is written (the
+ * stream itself can stay open for an hour, so its duration is time-to-decision).
+ * `route` is the one route template the handler serves; any other path is
+ * recorded as "unmatched".
+ */
+export function instrumentStream(
+  handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> | void,
+  obs: Observability,
+  options: { route: string; surface?: string; requestId?: () => string; now?: () => number },
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  const surface = options.surface ?? 'stream';
+  const newId = options.requestId ?? (() => randomBytes(8).toString('hex'));
+  const clock = options.now ?? (() => performance.now());
+  const [routeMethod, routePath] = options.route.split(' ');
+
+  return async (req, res) => {
+    const requestId = newId();
+    const started = clock();
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const matched = req.method?.toUpperCase() === routeMethod && path === routePath;
+    const route = matched ? options.route : 'unmatched';
+    let emitted = false;
+    const record = (status: number, error: string | null) => {
+      if (emitted) return;
+      emitted = true;
+      const durationMs = clock() - started;
+      obs.metrics.inc('gymplus_http_requests_total', { route, status: String(status) });
+      obs.metrics.observe('gymplus_http_request_duration_ms', durationMs, { route });
+      obs.emit('http.request', { request_id: requestId, surface, route, status, duration_ms: durationMs, error }, status >= 500 ? 'error' : 'info');
+    };
+    res.setHeader('x-request-id', requestId);
+    const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse;
+    (res as { end: (...args: unknown[]) => ServerResponse }).end = (...args: unknown[]) => {
+      if (res.statusCode >= 400 && !emitted) {
+        let error: string | null;
+        try {
+          error = code((JSON.parse(String(args[0] ?? '{}')) as { error?: unknown }).error);
+        } catch {
+          error = null;
+        }
+        record(res.statusCode, error);
+      }
+      return end(...args);
+    };
+    try {
+      await requestContext.run({ requestId }, () => handler(req, res));
+    } catch (error) {
+      obs.unexpectedError(surface)(error);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ error: 'internal_error', request_id: requestId }));
+      }
+    }
+    if (res.headersSent) record(res.statusCode, null);
   };
 }
 

@@ -7,16 +7,19 @@ import type { CheckInResult } from '../../src/domain/access.ts';
 import { eraseMemberPersonalData } from '../../src/server/ops.ts';
 import { DESK_A } from '../helpers/access.ts';
 import { U } from '../helpers/db.ts';
-import { createUser, freshDatabase, newDeviceSecret, SLUG_A } from '../helpers/onboarding.ts';
+import { createUser, freshDatabase, newDeviceSecret, SLUG_A, SLUG_B } from '../helpers/onboarding.ts';
 import { idem, pilotHarness } from '../helpers/pilot.ts';
 
 const pool = await freshDatabase();
 const h = pilotHarness(pool);
 const { call } = h;
 
-async function token(): Promise<string> {
-  return ((await call('POST', '/api/staff/join-tokens/rotate', { as: U.ownerA, gym: SLUG_A })).body as { token: string }).token;
+async function token(owner: string = U.ownerA, slug: string = SLUG_A): Promise<string> {
+  return ((await call('POST', '/api/staff/join-tokens/rotate', { as: owner, gym: slug })).body as { token: string }).token;
 }
+
+const activeMemberships = async (userId: string): Promise<number> =>
+  (await pool.query<{ n: number }>(`select count(*)::int as n from public.gym_memberships where user_id = $1 and status <> 'ended'`, [userId])).rows[0]!.n;
 
 async function joinedMember(): Promise<{ userId: string; device: string }> {
   const userId = await createUser(pool, 'w5race');
@@ -110,5 +113,69 @@ describe('erasure versus live access', () => {
     const feed = (await call('GET', '/api/reception/events', { as: U.staffA, gym: SLUG_A, device: tablet })).body as { events: { memberDisplayName: string | null }[] };
     assert.ok(feed.events.every((e) => e.memberDisplayName !== 'Erin P.'), 'the erased member is no longer named on the tablet');
     assert.equal(h.unexpected.length, 0);
+  });
+});
+
+describe('erasure versus a new join (shared per-member lock)', () => {
+  test('a join that arrives while an erasure holds the member lock waits, then is refused with account_erased', async () => {
+    const m = await joinedMember();
+    const qrB = await token(U.ownerB, SLUG_B);
+    const eraser = await pool.connect();
+    try {
+      await eraser.query('begin');
+      // The erasure transaction has taken the lock and is mid-way (not committed).
+      await eraser.query('select private.lock_member($1)', [m.userId]);
+      let settled = false;
+      const join = call('POST', '/api/join', { as: m.userId, body: { via: 'qr', token: qrB } }).finally(() => { settled = true; });
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(settled, false, 'the join must wait for the erasure to finish');
+      await eraser.query(`select private.erase_member_personal_data($1, 'DPR-LOCK-1')`, [m.userId]);
+      await eraser.query('commit');
+      const res = await join;
+      assert.deepEqual([res.status, (res.body as { error: string }).error], [403, 'account_erased']);
+    } finally {
+      eraser.release();
+    }
+    assert.equal(await activeMemberships(m.userId), 0);
+    const denied = await pool.query(`select reason from public.audit_events where action = 'onboarding.join_denied' and actor_user_id = $1`, [m.userId]);
+    assert.deepEqual(denied.rows, [{ reason: 'account_erased' }]);
+  });
+
+  test('a join that took the lock first commits, and the waiting erasure then ends that new membership too', async () => {
+    const m = await joinedMember();
+    const joiner = await pool.connect();
+    try {
+      await joiner.query('begin');
+      await joiner.query('select private.lock_member($1)', [m.userId]);
+      // Simulate the join's insert inside its locked transaction.
+      await joiner.query(`insert into public.gym_memberships (gym_id, user_id, role, status) select id, $1, 'member', 'active' from public.gyms where slug = $2`, [m.userId, SLUG_B]);
+      let settled = false;
+      const erase = eraseMemberPersonalData(pool, m.userId, 'DPR-LOCK-2').finally(() => { settled = true; });
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(settled, false, 'the erasure must wait for the join to finish');
+      await joiner.query('commit');
+      const result = await erase;
+      assert.equal(result.memberships_ended, 2, 'both the old and the just-committed membership are ended');
+    } finally {
+      joiner.release();
+    }
+    assert.equal(await activeMemberships(m.userId), 0);
+  });
+
+  test('racing erasure against a join to another gym never leaves an erased person with an active membership (20 rounds)', async () => {
+    const outcomes = new Map<string, number>();
+    for (let round = 0; round < 20; round++) {
+      const m = await joinedMember();
+      const qrB = await token(U.ownerB, SLUG_B);
+      const [join] = await Promise.all([
+        call('POST', '/api/join', { as: m.userId, body: { via: 'qr', token: qrB } }),
+        eraseMemberPersonalData(pool, m.userId, `DPR-RACE-${round}`),
+      ]);
+      const key = `${join.status}:${(join.body as { error?: string; outcome?: string }).error ?? (join.body as { outcome?: string }).outcome}`;
+      outcomes.set(key, (outcomes.get(key) ?? 0) + 1);
+      assert.ok(join.status === 201 || (join.status === 403 && (join.body as { error: string }).error === 'account_erased'), JSON.stringify(join.body));
+      assert.equal(await activeMemberships(m.userId), 0, `round ${round}: ${key}`);
+    }
+    assert.equal(h.unexpected.length, 0, [...outcomes].join(','));
   });
 });

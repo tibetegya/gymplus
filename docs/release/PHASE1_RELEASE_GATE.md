@@ -1,10 +1,19 @@
 # Phase 1 release gate: thin member pilot
 
+> **Pilot go-live: BLOCKED.** `main` has no UI and no HTTP start script, so no
+> live browser pilot can run, and all 15 manual checks (M-*) are unexecuted
+> against a real Supabase project. The automated evidence below makes the
+> server side ready for those checks. It is not a go-live approval. Go-live
+> needs the PWA shell and entrypoint (post-pilot items 1–2), plus every M-* row
+> executed, dated and signed off by its named owner.
+
 W5 (issue #3) is the release gate for the one-gym Kampala member pilot. This
 document maps **every Phase 1 acceptance criterion** to the automated tests
 that prove it and to the explicit manual checks that remain. CI (`npm run
 lint`, `npm test`, `npm run db:verify`) must be green on the release commit.
-Every manual check needs a named person and a date before go-live.
+Every manual check has a named accountable owner, plus blank "executed on"
+and "signed off" fields. Those fields must be filled with a name and a date
+before go-live.
 
 `tests/unit/release-gate.test.ts` keeps this document honest. Every test file
 referenced here must exist. Every quoted test title must appear in that file.
@@ -14,9 +23,10 @@ Every criterion of every Phase 1 issue must have a row.
 
 | Area | State |
 | --- | --- |
-| Server, database, security tests, observability, ops scripts, runbooks | **Ready.** All automated rows below pass in CI |
+| **Pilot go-live** | **BLOCKED** (see the headline above) |
+| Server, database, security tests, observability, ops scripts, runbooks | Ready for the manual checks. All automated rows below pass in CI. This is not a go-live verdict |
 | Live browser pilot | **Blocked.** `main` has no UI and no HTTP start script. Needs the W3 PWA shell and an explicitly scoped entrypoint (post-pilot items 1–2 in [OPERATIONS.md §11](../runbooks/OPERATIONS.md#11-post-pilot-follow-ups-tracked-deliberately-not-in-w5)). Every row marked **[needs PWA]** waits on it |
-| Manual checks M-* | Open. Each needs an owner sign-off (table at the end) |
+| Manual checks M-* | **Go-live blockers.** All 15 are unexecuted. Each has a named owner and empty date fields (table at the end) |
 
 ## How to produce the evidence
 
@@ -30,14 +40,21 @@ npm run db:verify  # per-migration build from empty + pg_dump/pg_restore round t
 Local evidence when this gate was written (Node 24.13, Docker postgres:16-alpine):
 
 - `npm run lint`: exit 0.
-- `npm test`: 474 tests, 113 suites, 474 pass, 0 fail. Baseline before W5 was
-  392.
+- `npm test`: 490 tests, 116 suites, 490 pass, 0 fail. Baseline before W5 was 392.
 - `npm run db:verify`: `result: OK`.
   - Six migrations applied one by one from empty.
-  - 24 tables and 215 rows compared after restore, with the schema digest
-    equal.
-  - Restored audit trail still append-only; pilot metrics equal.
-  - Dump about 220 KB, restore under 1 s.
+  - 25 tables and 215 rows compared after restore.
+  - The schema digest is equal. It covers policies, RLS flags, relation and
+    column grants, triggers, functions, constraints, indexes and the Realtime
+    publication.
+  - The restored `audit_events` and `reception_events` are still
+    append-only, and pilot metrics are equal.
+  - **Erasure survives the restore.** A rehearsal member is erased on the
+    source after the dump. In the restored older copy, that member's name,
+    membership and device are back and the desk would grant them. After
+    `erasures replay`, verify reports 0 failures and the desk denies them
+    (`denied:membership_inactive`).
+  - Dump about 225 KB, restore under 1 s.
 
 The PR description records the CI run and head SHA.
 
@@ -96,30 +113,37 @@ The PR description records the CI run and head SHA.
 | AC | Criterion | Automated proof | Manual check |
 | --- | --- | --- | --- |
 | W5-AC1 | A repeatable run proves the complete member journey across two isolated fixtures | `tests/api/w5-member-journey.test.ts` "both gyms run the whole journey concurrently and each stays inside its own tenant"; `tests/api/w5-rehearsal-seed.test.ts` "is deterministic" "drives the receptionist rehearsal through the real APIs" | **[needs PWA]** M-PILOT-JOURNEY on real phones |
-| W5-AC2 | Security and failure-path tests cover cross-tenant access, replay, idempotency, offline retry, expired access and device mismatch | `tests/api/w5-cross-tenant-matrix.test.ts` "every declared route is covered by the matrix" "no probe leaked gym A data"; `tests/api/w5-concurrency.test.ts` "eight simultaneous joins by one person"; `tests/db/w5-hardening.test.ts` "authenticated clients can execute only the RLS helpers and the invitation RPC"; `tests/api/access-flow.test.ts` "device mismatch, pending device and no device"; `tests/api/workout-sync.test.ts` "rate limiting backs off with Retry-After" | — |
+| W5-AC2 | Security and failure-path tests cover cross-tenant access, replay, idempotency, offline retry, expired access and device mismatch | `tests/api/w5-cross-tenant-matrix.test.ts` (all 24 routes, including the `GET /api/reception/stream` SSE route over real HTTP) "every declared route is covered by the matrix" "the reception SSE stream is in the matrix and every node:http handler file declares its route" "a gym B tablet streaming with desk_ref=<gym A desk> receives none of gym A" "no probe leaked gym A data"; `tests/api/w5-concurrency.test.ts` "eight simultaneous joins by one person"; `tests/db/w5-hardening.test.ts` "authenticated clients can execute only the RLS helpers and the invitation RPC"; `tests/api/access-flow.test.ts` "device mismatch, pending device and no device"; `tests/api/workout-sync.test.ts` "rate limiting backs off with Retry-After" | — |
 | W5-AC3 | Pilot runbook: setup, daily operations, denied access, recovery, escalation | [RECEPTIONIST_PILOT_RUNBOOK.md](../runbooks/RECEPTIONIST_PILOT_RUNBOOK.md), [OPERATIONS.md](../runbooks/OPERATIONS.md); `tests/unit/release-gate.test.ts` "runbooks cover every required topic" | M-REHEARSAL: receptionist walk-through of runbook §9 with the manager |
 | W5-AC4 | Observability supports the pilot success measures while minimizing sensitive data | `tests/unit/observability.test.ts` "only allowlisted primitive fields are written" "a 500 gets a request id in the body and a redacted diagnostic"; `tests/api/w5-member-journey.test.ts` "structured events and counters carry the pilot measures and no identifiers or secrets" "pilot metrics per gym match the journey"; `tests/db/w5-hardening.test.ts` "reports check-ins by decision and reason" | M-OBS-WIRING: log shipping and internal `/metrics` in the deployment (post-pilot item 2) |
-| W5-AC5 | Backup/restore and retention documented and verified in a reproducible local procedure | `npm run db:verify` (CI step); `tests/unit/migrations.test.ts` "are uniquely and strictly ordered"; `tests/db/w5-hardening.test.ts` "deletes expired short-lived state only" "clears identifiers, ends access everywhere and keeps pseudonymous ledgers"; `tests/api/w5-concurrency.test.ts` "after erasure the member is refused" | M-BACKUP, M-RETENTION, M-ERASE |
+| W5-AC5 | Backup/restore and retention documented and verified in a reproducible local procedure | `npm run db:verify` (CI step); `tests/unit/migrations.test.ts` "are uniquely and strictly ordered"; `tests/db/w5-hardening.test.ts` "deletes expired short-lived state only" "clears identifiers, ends access everywhere and keeps pseudonymous ledgers"; `tests/api/w5-concurrency.test.ts` "after erasure the member is refused" "a join that arrives while an erasure holds the member lock waits" "racing erasure against a join to another gym never leaves an erased person with an active membership"; `tests/api/w5-erasure-restore.test.ts` "the older copy still has the member" "replaying the ledger removes the PII and access again, and verify passes" "after replay the member" | M-BACKUP, M-RETENTION, M-ERASE |
 
-## Manual checks (owner sign-off required before go-live)
+## Manual checks (go-live blockers; owner sign-off required)
 
-| ID | Check | Owner | Signed off |
-| --- | --- | --- | --- |
-| M-DEPLOY | Migrations applied in order to the real Supabase project; OPERATIONS §3 catalog queries return the pinned results; shim, fixture and rehearsal seeds **not** applied | Engineer | ☐ |
-| M-CLIENT-ADDRESS | `clientAddress` returns the proxy-established client IP for every API | Engineer | ☐ |
-| M-SECRETS | `SUPABASE_JWT_SECRET` removed once asymmetric keys are active; `GYMPLUS_PASS_KEY` ≥ 32 random chars; service-role key server-only | Engineer | ☐ |
-| M-REALTIME | A staff session receives `reception_events` via Supabase Realtime on the real project; a member session receives nothing | Engineer | ☐ |
-| M-AGPL | Deployed fork `meta` reports the pinned upstream commit, the canonical fork URL and a **public** `source_commit`; fork keeps LICENSE/NOTICE; no Gym visual media in its history (OPERATIONS §10) | Engineer + owner | ☐ |
-| M-ATTRIB | **[needs PWA]** "Source" link and About/Open-source attribution visible in the app | Owner | ☐ |
-| M-BACKUP | Backup schedule, PITR availability, RPO/RTO targets and storage confirmed; one restore drill into a scratch database done (OPERATIONS §6) | Engineer + owner | ☐ |
-| M-RETENTION | Evidence/finance retention period for ledgers decided; `npm run ops -- purge` scheduled | Owner | ☐ |
-| M-ERASE | Owner accepts the erasure position (identity removed, pseudonymous ledgers kept) and the Auth-identity step | Owner | ☐ |
-| M-OBS-WIRING | Logs shipped from stdout; `/metrics` internal-only; alerts from OPERATIONS §5 configured | Engineer | ☐ |
-| M-REHEARSAL | Receptionist and manager complete the runbook §9 rehearsal (today driven through the API harness; on devices once the PWA exists) | Gym manager | ☐ |
-| M-THEME | **[needs PWA]** Both rehearsal gyms render their own theme on a phone | Owner | ☐ |
-| M-OFFLINE | **[needs PWA]** Airplane-mode workout on a real phone syncs once after reconnect | Engineer | ☐ |
-| M-OUTBOX-TRIGGERS | **[needs PWA]** PWA calls `flush` on `online`, app start, a timer and after sign-in; `navigator.storage.persist()` requested | Engineer | ☐ |
-| M-PILOT-JOURNEY | **[needs PWA]** One real member completes join → device → workout → check-in at the pilot desk | Gym manager + engineer | ☐ |
+Every row below blocks go-live until it has an execution date and a sign-off
+(name and date). The accountable owner for every row is **`tibetegya`**, the
+repository owner. The owner either runs the check or
+delegates it to the "performed by" role, and records that person's name when
+signing off. No row has been executed yet. Dates use `YYYY-MM-DD`; "pending"
+means not done.
+
+| ID | Check | Accountable owner | Performed by | Executed on | Signed off (name, date) | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| M-DEPLOY | Migrations applied in order to the real Supabase project; OPERATIONS §3 catalog queries return the pinned results; shim, fixture and rehearsal seeds **not** applied | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-CLIENT-ADDRESS | `clientAddress` returns the proxy-established client IP for every API | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-SECRETS | `SUPABASE_JWT_SECRET` removed once asymmetric keys are active; `GYMPLUS_PASS_KEY` ≥ 32 random chars; service-role key server-only; `OPS_ERASURE_LEDGER` location set up outside the database | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-REALTIME | A staff session receives `reception_events` via Supabase Realtime on the real project; a member session receives nothing | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-AGPL | Deployed fork `meta` reports the pinned upstream commit, the canonical fork URL and a **public** `source_commit`; fork keeps LICENSE/NOTICE; no Gym visual media in its history (OPERATIONS §10) | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-ATTRIB | **[needs PWA]** "Source" link and About/Open-source attribution visible in the app | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
+| M-BACKUP | Backup schedule, PITR availability, RPO/RTO targets and storage confirmed. One restore drill into a scratch database, **including §6 step 3 (erasure ledger replay + verify exit 0)**, done (OPERATIONS §6) | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-RETENTION | Evidence/finance retention period for ledgers decided; `npm run ops -- purge` scheduled | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
+| M-ERASE | Owner accepts the erasure position (identity removed, pseudonymous ledgers kept, dumps age out within 30 days, ledger replayed on every restore) and the Auth-identity step | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
+| M-OBS-WIRING | Logs shipped from stdout; `/metrics` internal-only; alerts from OPERATIONS §5 configured | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-REHEARSAL | Receptionist and manager complete the runbook §9 rehearsal (today driven through the API harness; on devices once the PWA exists) | `tibetegya` | Pilot gym manager (name recorded at sign-off) | pending | pending | **Go-live blocker** |
+| M-THEME | **[needs PWA]** Both rehearsal gyms render their own theme on a phone | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
+| M-OFFLINE | **[needs PWA]** Airplane-mode workout on a real phone syncs once after reconnect | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-OUTBOX-TRIGGERS | **[needs PWA]** PWA calls `flush` on `online`, app start, a timer and after sign-in; `navigator.storage.persist()` requested | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-PILOT-JOURNEY | **[needs PWA]** One real member completes join → device → workout → check-in at the pilot desk | `tibetegya` | Pilot gym manager with the engineer | pending | pending | **Go-live blocker** |
 
 ## Out of scope (unchanged)
 
