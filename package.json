@@ -1,0 +1,29 @@
+{
+  "name": "gymplus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gymplus multi-tenant Gym OS: W1 identity, tenancy, RLS, entitlements and audit foundation",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "lint": "eslint . && tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.ts",
+    "test:unit": "node --test 'tests/unit/**/*.test.ts'",
+    "db:reset": "node scripts/run-tests.ts --reset-only"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.16.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}
