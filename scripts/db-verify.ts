@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import {
-  applyFiles, dropDatabase, maskUrl, migrationFiles, openServer, POSTGRES_IMAGE, recreateDatabase, REHEARSAL_SEED,
+  applyFiles, dropDatabase, maskUrl, migrationFiles, openServer, recreateDatabase, REHEARSAL_SEED,
   root, seedFiles, SHIM_FILE, waitForServer, type Server,
 } from './lib/db.ts';
 import { checkMigrationFiles } from './lib/migrations.ts';
@@ -82,23 +82,24 @@ async function fingerprint(url: string): Promise<Fingerprint> {
   }
 }
 
-/** Runs pg_dump/pg_restore: inside our container, else local binaries, else the postgres image on the host network. */
+/** Runs pg_dump/pg_restore: inside our container, else same-major local binaries, else the same-major postgres image on the host network. */
 function pgTool(server: Server, serverMajor: number, tool: 'pg_dump' | 'pg_restore', args: string[], hostDir: string): void {
   if (server.containerId) {
     execFileSync('docker', ['exec', server.containerId, tool, '-U', 'postgres', ...args], { stdio: ['ignore', 'ignore', 'inherit'] });
     return;
   }
-  // A local client works only if it is at least the server's major version.
+  // Use a local client only when its major matches the server's. A newer pg_dump
+  // writes settings an older server rejects on restore (e.g. 17's transaction_timeout).
   let localMajor: number;
   try {
     localMajor = Number(/(\d+)(?:\.\d+)?/.exec(execFileSync(tool, ['--version'], { encoding: 'utf8' }))?.[1] ?? 0);
   } catch {
     localMajor = 0;
   }
-  if (localMajor >= serverMajor) {
+  if (localMajor === serverMajor) {
     execFileSync(tool, args, { stdio: ['ignore', 'ignore', 'inherit'] });
   } else {
-    execFileSync('docker', ['run', '--rm', '--network', 'host', '-v', `${hostDir}:${hostDir}`, POSTGRES_IMAGE, tool, ...args], {
+    execFileSync('docker', ['run', '--rm', '--network', 'host', '-v', `${hostDir}:${hostDir}`, `postgres:${serverMajor}-alpine`, tool, ...args], {
       stdio: ['ignore', 'ignore', 'inherit'],
     });
   }
