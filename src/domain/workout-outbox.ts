@@ -13,6 +13,7 @@ import { GYM_SLUG_PATTERN } from './onboarding.ts';
 import {
   computeIdempotencyKey,
   MAX_SYNC_BATCH,
+  MAX_SYNC_BATCH_BYTES,
   WORKOUT_SYNC_COPY,
   type EventResult,
   type FailureCode,
@@ -32,7 +33,7 @@ export interface OutboxEntry {
   attempts: number;
   /** Epoch ms before which no automatic retry happens (null = due now). */
   next_attempt_at: number | null;
-  last_error: FailureCode | 'network' | 'server_unavailable' | 'rate_limited' | null;
+  last_error: FailureCode | 'unauthenticated' | 'network' | 'server_unavailable' | 'rate_limited' | null;
   member_seq: number | null;
   synced_at: number | null;
 }
@@ -108,6 +109,33 @@ export class MemoryOutboxStore implements OutboxStore {
 
 const order = (a: OutboxEntry, b: OutboxEntry) => a.event.client_seq - b.event.client_seq;
 
+type Stop = { reason: NonNullable<OutboxEntry['last_error']>; global: boolean };
+
+const encoder = new TextEncoder();
+const eventBytes = (e: OutboxEntry) => encoder.encode(JSON.stringify(e.event)).length + 1;
+
+/**
+ * Splits a gym queue into request-sized batches: at most MAX_SYNC_BATCH events and
+ * MAX_SYNC_BATCH_BYTES of JSON, so a full batch fits even the default 16 KiB request limit.
+ */
+function batches(entries: OutboxEntry[]): OutboxEntry[][] {
+  const out: OutboxEntry[][] = [];
+  let current: OutboxEntry[] = [];
+  let bytes = 0;
+  for (const e of entries) {
+    const size = eventBytes(e);
+    if (current.length > 0 && (current.length >= MAX_SYNC_BATCH || bytes + size > MAX_SYNC_BATCH_BYTES)) {
+      out.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(e);
+    bytes += size;
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
 export class WorkoutOutbox {
   readonly #store: OutboxStore;
   readonly #now: () => number;
@@ -173,28 +201,42 @@ export class WorkoutOutbox {
     for (const e of due) byGym.set(e.gym, [...(byGym.get(e.gym) ?? []), e]);
 
     for (const [gym, entries] of byGym) {
-      for (let i = 0; i < entries.length; i += MAX_SYNC_BATCH) {
-        const batch = entries.slice(i, i + MAX_SYNC_BATCH);
-        await this.#store.putMany(batch.map((e) => ({ ...e, state: 'syncing' as const })));
-        report.sent += batch.length;
-        let outcome: PushOutcome;
-        try {
-          outcome = await transport.push(gym, batch.map((e) => e.event));
-        } catch {
-          outcome = { ok: false, status: 0, error: 'network' };
-        }
-        const stop = await this.#apply(batch, outcome, report);
-        if (stop) {
-          report.stopped = stop;
-          // Leave the rest of this gym's entries untouched (still pending) for the next flush.
-          break;
-        }
+      for (const batch of batches(entries)) {
+        const stop = await this.#send(transport, gym, batch, report);
+        if (!stop) continue;
+        report.stopped ??= stop.reason;
+        // Account- or network-wide problems (signed out, offline, rate limited, server down)
+        // stop the whole flush: every gym queue is left untouched for the next flush.
+        if (stop.global) return report;
+        // Gym-specific problems (membership inactive, refused request) stop only this gym.
+        break;
       }
     }
     return report;
   }
 
-  async #apply(batch: OutboxEntry[], outcome: PushOutcome, report: FlushReport): Promise<OutboxEntry['last_error']> {
+  /** Sends one batch; a 413 splits it in halves so no event fails just because a batch was large. */
+  async #send(transport: SyncTransport, gym: string, batch: OutboxEntry[], report: FlushReport): Promise<Stop | null> {
+    await this.#store.putMany(batch.map((e) => ({ ...e, state: 'syncing' as const })));
+    let outcome: PushOutcome;
+    try {
+      outcome = await transport.push(gym, batch.map((e) => e.event));
+    } catch {
+      outcome = { ok: false, status: 0, error: 'network' };
+    }
+    if (!outcome.ok && outcome.status === 413 && batch.length > 1) {
+      const half = Math.ceil(batch.length / 2);
+      for (const part of [batch.slice(0, half), batch.slice(half)]) {
+        const stop = await this.#send(transport, gym, part, report);
+        if (stop) return stop;
+      }
+      return null;
+    }
+    report.sent += batch.length;
+    return this.#apply(batch, outcome, report);
+  }
+
+  async #apply(batch: OutboxEntry[], outcome: PushOutcome, report: FlushReport): Promise<Stop | null> {
     const now = this.#now();
     if (outcome.ok) {
       // results[i] answers events[i]; a rejected event the server could not parse may carry event_id null.
@@ -217,25 +259,26 @@ export class WorkoutOutbox {
     }
     // Whole request failed: nothing in the batch is known to be stored.
     if (outcome.status === 401) {
-      await this.#store.putMany(batch.map((e) => ({ ...e, state: 'failed' as const, last_error: 'unauthenticated' as const, next_attempt_at: null })));
-      report.failed += batch.length;
-      return 'unauthenticated';
+      // The session expired: not the events' fault. They stay pending (no attempt counted) and
+      // sync on their own once the member signs in again.
+      await this.#store.putMany(batch.map((e) => ({ ...e, state: 'pending' as const, last_error: 'unauthenticated' as const, next_attempt_at: null })));
+      return { reason: 'unauthenticated', global: true };
     }
     if (outcome.status === 403) {
       await this.#store.putMany(batch.map((e) => ({ ...e, state: 'failed' as const, last_error: 'membership_inactive' as const, next_attempt_at: null })));
       report.failed += batch.length;
-      return 'membership_inactive';
+      return { reason: 'membership_inactive', global: false };
     }
     if (outcome.status >= 400 && outcome.status < 500 && outcome.status !== 404 && outcome.status !== 408 && outcome.status !== 429) {
-      // The request itself was refused (malformed batch, unselected gym): retrying unchanged cannot help.
+      // The request itself was refused (malformed batch, single oversize event): retrying unchanged cannot help.
       await this.#store.putMany(batch.map((e) => ({ ...e, state: 'failed' as const, last_error: 'invalid_event' as const, next_attempt_at: null })));
       report.failed += batch.length;
-      return 'invalid_event';
+      return { reason: 'invalid_event', global: false };
     }
     const reason = outcome.status === 0 ? 'network' : outcome.status === 429 ? 'rate_limited' : 'server_unavailable';
     const updated = batch.map((e) => this.#backoff(e, reason, outcome.retry_after_seconds ?? null, report));
     await this.#store.putMany(updated);
-    return reason;
+    return { reason, global: true };
   }
 
   #backoff(e: OutboxEntry, reason: 'network' | 'server_unavailable' | 'rate_limited', retryAfterSeconds: number | null, report: FlushReport): OutboxEntry {
@@ -284,6 +327,9 @@ export function entryView(e: OutboxEntry): EntryView {
   if (e.state === 'failed') {
     const code = (e.last_error ?? 'retry_exhausted') as FailureCode;
     return { ...base, badge: 'failed', message: WORKOUT_SYNC_COPY.failed[code] ?? WORKOUT_SYNC_COPY.failed.retry_exhausted, can_retry: true, can_discard: true };
+  }
+  if (e.last_error === 'unauthenticated') {
+    return { ...base, badge: 'pending', message: WORKOUT_SYNC_COPY.signed_out, can_retry: false, can_discard: false };
   }
   const retrying = e.attempts > 0;
   return { ...base, badge: 'pending', message: retrying ? WORKOUT_SYNC_COPY.retrying : WORKOUT_SYNC_COPY.pending, can_retry: retrying, can_discard: false };

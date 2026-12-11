@@ -43,19 +43,24 @@ create index workout_events_session_idx on public.workout_events (membership_id,
 create trigger workout_events_append_only before update or delete on public.workout_events
   for each row execute function private.reject_mutation();
 
--- Not row-audited: one audit row per logged set would swamp audit_events.
+-- Owner decision (W3): not row-audited with the generic W1 audit_row_change
+-- trigger: one audit row per logged set would swamp audit_events.
 -- The server audits denials and conflicts instead (workout.sync_denied,
 -- workout.event_conflict); the event rows themselves are an immutable ledger.
 
 alter table public.workout_events enable row level security;
 
--- A member reads their own log (any membership status, so history survives an
--- ended membership). Trainers, owners and admins of the gym may read it for
--- coaching. Front-desk staff may not.
+-- Owner decision (W3): workout sync is gated on an ACTIVE gym membership only
+-- (not on subscription/entitlement state). Reads follow the same rule: a
+-- member reads their own log while their membership is active (any role);
+-- after it is suspended or ended the rows are retained (append-only, FK
+-- restrict) but no longer served, and become visible again on reactivation.
+-- Active trainers, owners and admins of the gym may read it for coaching.
+-- Front-desk staff may not.
 create policy workout_events_select on public.workout_events
   for select to authenticated
   using (
-    membership_id in (select private.my_membership_ids())
+    membership_id in (select private.my_active_membership_ids())
     or private.has_gym_role(gym_id, array['owner', 'admin', 'trainer']::public.gym_role[])
   );
 

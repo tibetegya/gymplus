@@ -7,3 +7,4 @@ export * from './domain/workouts.ts';
 export * from './domain/workout-outbox.ts';
 export * from './domain/exercise-media.ts';
 export * from './domain/exercise-catalog.ts';
+export * from './domain/idb-outbox-store.ts';

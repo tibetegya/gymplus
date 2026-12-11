@@ -15,7 +15,7 @@
 //   * media comes only from the ExerciseMediaProvider (approved inventory) or is the placeholder.
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../domain/workouts.ts';
-import { OPENGYM_ATTRIBUTION, OPENGYM_PIN, type CatalogExercise, type CatalogResponse } from '../../domain/exercise-catalog.ts';
+import { OPENGYM_ATTRIBUTION, OPENGYM_FORK, OPENGYM_PIN, type CatalogExercise, type CatalogResponse } from '../../domain/exercise-catalog.ts';
 import { mediaFor, NO_APPROVED_MEDIA, type ExerciseMediaProvider } from '../../domain/exercise-media.ts';
 
 export interface ExerciseCatalogProvider {
@@ -24,7 +24,7 @@ export interface ExerciseCatalogProvider {
 }
 
 export class CatalogUnavailableError extends Error {
-  readonly reason: 'fork_unreachable' | 'pin_mismatch' | 'invalid_fork_response';
+  readonly reason: 'fork_unreachable' | 'pin_mismatch' | 'source_mismatch' | 'invalid_fork_response';
   constructor(reason: CatalogUnavailableError['reason']) {
     super(`exercise catalogue unavailable: ${reason}`);
     this.reason = reason;
@@ -41,6 +41,8 @@ export interface OpenGymAdapterOptions {
   now?: () => number;
   /** Expected upstream commit; defaults to the repository pin. Exists only so tests can prove the check. */
   expectedCommit?: string;
+  /** Expected modified-source repository; defaults to the published fork (OPENGYM_FORK). */
+  expectedSourceUrl?: string;
 }
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -88,6 +90,7 @@ export function createOpenGymCatalogProvider(options: OpenGymAdapterOptions): Ex
   const timeout = options.timeoutMs ?? 5_000;
   const now = options.now ?? Date.now;
   const expectedCommit = options.expectedCommit ?? OPENGYM_PIN.commit;
+  const expectedSourceUrl = options.expectedSourceUrl ?? OPENGYM_FORK.repository;
   let cached: { at: number; value: CatalogResponse } | null = null;
 
   async function getJson(path: string): Promise<Record<string, unknown>> {
@@ -116,6 +119,8 @@ export function createOpenGymCatalogProvider(options: OpenGymAdapterOptions): Ex
     }
     // AGPL §13: members must be offered the modified source; refuse to serve without it.
     if (!parsedSource || parsedSource.protocol !== 'https:' || !sourceCommit) throw new CatalogUnavailableError('invalid_fork_response');
+    // The source link members see must be the published fork, not whatever a deployment claims.
+    if (sourceUrl.replace(/\/+$/, '') !== expectedSourceUrl) throw new CatalogUnavailableError('source_mismatch');
 
     const list = await getJson('/gymplus/v1/exercises');
     if (!Array.isArray(list.exercises) || list.exercises.length > MAX_EXERCISES) throw new CatalogUnavailableError('invalid_fork_response');
@@ -131,7 +136,7 @@ export function createOpenGymCatalogProvider(options: OpenGymAdapterOptions): Ex
     const source = {
       attribution: OPENGYM_ATTRIBUTION,
       upstream: { repository: OPENGYM_PIN.repository, tag: OPENGYM_PIN.tag, commit: OPENGYM_PIN.commit, license: OPENGYM_PIN.license },
-      modified_source_url: parsedSource.toString(),
+      modified_source_url: expectedSourceUrl,
       modified_source_commit: sourceCommit,
     };
     const version = createHash('sha256').update(canonicalJson({ source, exercises })).digest('base64url').slice(0, 22);
@@ -162,4 +167,19 @@ export function createStaticCatalogProvider(
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   return createOpenGymCatalogProvider({ baseUrl: 'http://opengym.internal.invalid', fetch: fakeFetch, media });
+}
+
+/**
+ * Production wiring: `OPENGYM_FORK_URL` is the internal base URL of the deployed fork's
+ * `gymplus/` catalogue service (server-only; never sent to clients).
+ */
+export function createCatalogProviderFromEnv(
+  env: Record<string, string | undefined> = process.env,
+  options: Omit<OpenGymAdapterOptions, 'baseUrl'> = {},
+): ExerciseCatalogProvider {
+  const baseUrl = env.OPENGYM_FORK_URL;
+  if (!baseUrl) throw new Error('OPENGYM_FORK_URL is not set');
+  const parsed = new URL(baseUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('OPENGYM_FORK_URL must be http(s)');
+  return createOpenGymCatalogProvider({ ...options, baseUrl: parsed.toString() });
 }

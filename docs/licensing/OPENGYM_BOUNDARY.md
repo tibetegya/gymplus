@@ -44,7 +44,8 @@ Rules:
 
 1. **No AGPL code in this repository.** Do not copy, vendor, import or
    transpile openGym source (including snippets) into the proprietary core.
-   The fork lives in its own public repository under AGPL-3.0.
+   The fork lives in its own public repository under AGPL-3.0:
+   https://github.com/tibetegya/opengym-gymplus.
 2. **Communicate over a narrow API only.** The fork talks to Gymplus over
    documented REST endpoints with scoped JWTs. It never receives the
    service-role key, never connects to the Gymplus database with a privileged
@@ -134,13 +135,23 @@ The proprietary product's "About / Open source" screen and
 > 2026 Duarte Santos — licensed under the GNU AGPL v3.0. Source:
 > https://github.com/DuarteSantos8/openGym (upstream v1.4.6, commit
 > 97f0c91925106f505838e22e7cdc9ce49a323deb) and our modified source at
-> <public fork URL>.
+> https://github.com/tibetegya/opengym-gymplus.
 
-At runtime, the modified-source URL and commit come from the deployed fork
-(`/gymplus/v1/meta`). Every catalogue response carries them as
-`source.modified_source_url` / `source.modified_source_commit`, and the
-adapter refuses to serve a catalogue without them. **Pre-launch owner
-action:** publish the fork and replace `<public fork URL>` here and in
-`THIRD_PARTY_NOTICES.md`.
+### Published fork (owner decision, 2026-12-11)
+
+| Field | Value |
+| --- | --- |
+| Canonical URL | https://github.com/tibetegya/opengym-gymplus |
+| Licence | AGPL-3.0-only, with upstream `LICENSE`, `NOTICE.md` and copyright lines unchanged |
+| First published commit | `a492f366c70ff8e89766659c4df5b5fa3396144e` |
+| Base | The upstream tree at `97f0c919…`, imported **without** `catalogue/media/` (Gym visual) and without screenshot/marketing artwork that may depict it. This was a fresh import, not a GitHub fork, so no media blob is in its history either |
+| Modifications | `gymplus/` catalogue service (`/gymplus/v1/meta`, `/gymplus/v1/exercises`, text only), `GYMPLUS.md` (provenance and change list), and a modified-version notice in `README.md` |
+
+The fork's `meta` reports `source_url` and `source_commit`. The adapter
+refuses to serve a catalogue unless `source_url` is exactly the canonical
+URL above (`OPENGYM_FORK` in `src/domain/exercise-catalog.ts`, which is
+tested against `opengym.pin.json`). Every catalogue response carries the URL
+and the deployed commit as `source.modified_source_url` /
+`source.modified_source_commit` for the in-app "Source" link.
 
 plus any attribution required by entries in the media inventory.

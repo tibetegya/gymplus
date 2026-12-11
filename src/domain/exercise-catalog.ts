@@ -10,6 +10,18 @@ export const OPENGYM_PIN = Object.freeze({
   license: 'AGPL-3.0-only',
 });
 
+/**
+ * The published, modified openGym (AGPL §13 corresponding source). The catalogue is served only
+ * when the deployed fork reports exactly this repository as its source. Must equal the `fork`
+ * block of docs/licensing/opengym.pin.json.
+ */
+export const OPENGYM_FORK = Object.freeze({
+  repository: 'https://github.com/tibetegya/opengym-gymplus',
+  /** First published commit (provenance record); a deployment may serve a later commit of the same repository. */
+  published_commit: 'a492f366c70ff8e89766659c4df5b5fa3396144e',
+  license: 'AGPL-3.0-only',
+});
+
 export const OPENGYM_ATTRIBUTION =
   'Workout tracking is powered by a modified version of openGym — Copyright (C) 2026 Duarte Santos — licensed under the GNU AGPL v3.0.';
 

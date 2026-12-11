@@ -21,6 +21,12 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /** Maximum events per sync request. */
 export const MAX_SYNC_BATCH = 50;
+/**
+ * Maximum serialized event bytes the outbox puts in one request. Keeps every request well
+ * under the 16 KiB default body limit of toNodeHandler (a full 50-event batch is ~17 KiB),
+ * so a mis-sized server limit can never turn a whole batch into a terminal failure.
+ */
+export const MAX_SYNC_BATCH_BYTES = 12 * 1024;
 /** Accepted clock skew for `occurred_at` in the future, and the oldest accepted event. */
 export const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 export const MAX_EVENT_AGE_MS = 400 * 86_400_000;
@@ -319,13 +325,13 @@ export const WORKOUT_SYNC_COPY = {
   pending: 'Saved on this phone. It will sync when you are online.',
   retrying: 'Saved on this phone. Sync failed; retrying automatically.',
   synced: 'Synced.',
+  signed_out: 'Saved on this phone. Sign in again and it will sync automatically.',
   failed: {
     invalid_event: 'This entry could not be saved. Check it and log it again.',
     idempotency_key_mismatch: 'This entry was changed after it was logged. Log it again.',
     event_id_conflict: 'A different entry already uses this id. Log it again.',
     invalid_target: 'The set this change refers to was not found.',
     retry_exhausted: 'Could not reach Gymplus after several tries. Tap Retry.',
-    unauthenticated: 'Sign in again to sync your workouts.',
     membership_inactive: 'Your membership at this gym is not active. Ask the front desk, then tap Retry.',
   },
 } as const;

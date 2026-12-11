@@ -66,7 +66,10 @@ export function createWorkoutApi(deps: WorkoutApiDeps): (req: ApiRequest) => Pro
       }
       const etag = `"${catalog.version}"`;
       const headers = { etag, 'cache-control': 'private, no-cache' };
-      if (req.headers['if-none-match'] === etag) return { status: 304, body: null, headers };
+      // If-None-Match may list several validators and use weak comparison (RFC 9110 §13.1.2).
+      const inm = req.headers['if-none-match'];
+      const matches = inm !== undefined && (inm.trim() === '*' || inm.split(',').some((t) => t.trim().replace(/^W\//, '') === etag));
+      if (matches) return { status: 304, body: null, headers };
       return json(200, catalog, headers);
     },
 

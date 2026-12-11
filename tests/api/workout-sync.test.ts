@@ -319,3 +319,69 @@ describe('over real HTTP with the PWA fetch transport', () => {
     }
   });
 });
+
+describe('request size: a full outbox never fails just because of body limits', () => {
+  async function serve(maxBodyBytes?: number) {
+    const { api } = workoutHarness(pool);
+    const server = createServer(toNodeHandler(api, maxBodyBytes === undefined ? {} : { maxBodyBytes }));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    return { base: `http://127.0.0.1:${port}`, close: () => new Promise((r) => server.close(r)) };
+  }
+  const transport = (base: string, userId: string) => createFetchTransport({ baseUrl: base, getAccessToken: async () => mintJwt(userId) });
+
+  test('50 queued events sync through the DEFAULT 16 KiB toNodeHandler limit', async () => {
+    const srv = await serve();
+    try {
+      const box = new WorkoutOutbox(new MemoryOutboxStore());
+      const session = randomUUID();
+      for (let i = 0; i < 50; i++) await box.record(SLUG_A, session, set(i % 20, 40 + i * 0.5));
+      const before = (await storedEvents(pool, M.ownerA)).length;
+      const report = await box.flush(transport(srv.base, U.ownerA));
+      assert.deepEqual([report.synced, report.failed], [50, 0]);
+      assert.equal((await storedEvents(pool, M.ownerA)).length, before + 50);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test('an oversize body gets 413 (not 400), and the outbox splits the batch until it fits', async () => {
+    const srv = await serve(4096);
+    try {
+      const events = await Promise.all(Array.from({ length: 30 }, (_, i) => eventFor(SLUG_A, { session_id: randomUUID(), client_seq: i + 1, ...set(i) })));
+      const raw = await fetch(`${srv.base}/api/me/workouts/events`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${mintJwt(U.adminA)}`, 'content-type': 'application/json', 'x-gymplus-gym': SLUG_A },
+        body: JSON.stringify({ events }),
+      });
+      assert.deepEqual([raw.status, await raw.json()], [413, { error: 'payload_too_large' }]);
+
+      const box = new WorkoutOutbox(new MemoryOutboxStore());
+      const session = randomUUID();
+      for (let i = 0; i < 30; i++) await box.record(SLUG_A, session, set(i));
+      const report = await box.flush(transport(srv.base, U.adminA));
+      assert.deepEqual([report.synced, report.failed], [30, 0]);
+      assert.ok((await box.entries()).every((e) => entryView(e).badge === 'synced'));
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe('active-membership-only authorization for push and pull', () => {
+  test('a former member can neither push nor pull; the log is retained and served again on reactivation', async () => {
+    const ev = await eventFor(SLUG_A, { session_id: randomUUID(), ...set(9) });
+    assert.equal(((await push(U.staffA, SLUG_A, [ev])).body as Results).results[0]!.status, 'accepted');
+    await pool.query(`update public.gym_memberships set status = 'suspended' where id = $1`, [M.staffA]);
+    try {
+      assert.equal((await push(U.staffA, SLUG_A, [ev])).status, 403);
+      assert.equal((await call('GET', '/api/me/workouts/events', { as: U.staffA, gym: SLUG_A })).status, 403);
+      assert.equal((await storedEvents(pool, M.staffA)).length, 1, 'retained, append-only');
+    } finally {
+      await pool.query(`update public.gym_memberships set status = 'active' where id = $1`, [M.staffA]);
+    }
+    const pulled = (await call('GET', '/api/me/workouts/events', { as: U.staffA, gym: SLUG_A })).body as PullResponse;
+    assert.deepEqual(pulled.events.map((e) => e.event_id), [ev.event_id]);
+  });
+});
+

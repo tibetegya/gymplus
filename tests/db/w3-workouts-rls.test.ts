@@ -46,6 +46,16 @@ describe('workout_events read isolation (RLS)', () => {
     assert.deepEqual(await visibleTo(U.multi), [M.multiA, M.memberB].sort());
   });
 
+  test('own rows of an ended membership are not readable (active-membership-only), but stay stored', async () => {
+    const seen = await as(service, async (c) => {
+      await seed(c, GYM_B, M.dualB, 1); // dual's gym-B membership has ended
+      await seed(c, GYM_A, M.dualA, 1); // dual's gym-A membership is active
+      await switchTo(c, user(U.dual));
+      return (await c.query<{ membership_id: string }>('select membership_id from public.workout_events')).rows.map((r) => r.membership_id);
+    });
+    assert.deepEqual(seen, [M.dualA]);
+  });
+
   test('anon cannot read workout events', async () => {
     await rejects({ kind: 'anon' }, 'select * from public.workout_events', [], '42501', PERMISSION_DENIED);
   });

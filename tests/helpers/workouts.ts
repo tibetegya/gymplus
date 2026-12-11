@@ -10,7 +10,7 @@ import type { SyncTransport } from '../../src/domain/workout-outbox.ts';
 import type { EventResult, WorkoutEvent } from '../../src/domain/workouts.ts';
 import { ISSUER, JWT_SECRET, mintJwt, TEST_JWKS } from './onboarding.ts';
 
-export const FORK_SOURCE = { source_url: 'https://github.com/gymplus-example/opengym-fork', source_commit: 'f'.repeat(40) };
+export const FORK_SOURCE = { source_url: 'https://github.com/tibetegya/opengym-gymplus', source_commit: 'a492f366c70ff8e89766659c4df5b5fa3396144e' };
 
 /** Upstream-shaped exercises, deliberately carrying media fields the adapter must drop. */
 export const UPSTREAM_EXERCISES = [

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, test } from 'node:test';
-import { OPENGYM_PIN } from '../../src/domain/exercise-catalog.ts';
+import { OPENGYM_FORK, OPENGYM_PIN } from '../../src/domain/exercise-catalog.ts';
 import {
   assertApprovedMediaUrl,
   createInventoryMediaProvider,
@@ -63,6 +63,7 @@ describe('catalogue adapter drops upstream media', () => {
       [{ ...good, upstream_commit: '0'.repeat(40) }, 'pin_mismatch'],
       [{ ...good, source_url: 'http://insecure.invalid/fork' }, 'invalid_fork_response'],
       [{ ...good, source_commit: undefined }, 'invalid_fork_response'],
+      [{ ...good, source_url: 'https://github.com/someone-else/opengym' }, 'source_mismatch'],
     ] as const) {
       await assert.rejects(fork(meta).catalog(), (e: CatalogUnavailableError) => e.reason === reason);
     }
@@ -146,5 +147,14 @@ describe('repository boundary', () => {
   test('the code-level pin equals docs/licensing/opengym.pin.json', () => {
     const pin = JSON.parse(readFileSync(join(root, 'docs/licensing/opengym.pin.json'), 'utf8'));
     assert.deepEqual(OPENGYM_PIN, { repository: pin.repository, tag: pin.tag, commit: pin.commit, license: pin.license });
+    assert.deepEqual(OPENGYM_FORK, { repository: pin.fork.repository, published_commit: pin.fork.published_commit, license: pin.fork.license });
+  });
+
+  test('the published fork is recorded in the notices and the boundary doc', () => {
+    for (const doc of ['THIRD_PARTY_NOTICES.md', 'docs/licensing/OPENGYM_BOUNDARY.md', 'docs/adr/0003-w3-workouts-media-offline-sync.md']) {
+      const text = readFileSync(join(root, doc), 'utf8');
+      assert.ok(text.includes(OPENGYM_FORK.repository), `${doc} must name ${OPENGYM_FORK.repository}`);
+      assert.doesNotMatch(text, /<public fork URL>/, `${doc} still has a placeholder`);
+    }
   });
 });

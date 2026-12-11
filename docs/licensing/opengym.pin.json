@@ -7,5 +7,12 @@
   "license_file": "LICENSE",
   "notice_file": "NOTICE.md",
   "verified_on": "2026-12-11",
-  "verified_how": "GitHub API: refs/tags/v1.4.6 resolves to this commit; repository licence reported as AGPL-3.0; NOTICE.md read at this commit."
+  "verified_how": "GitHub API: refs/tags/v1.4.6 resolves to this commit; repository licence reported as AGPL-3.0; NOTICE.md read at this commit.",
+  "fork": {
+    "repository": "https://github.com/tibetegya/opengym-gymplus",
+    "published_commit": "a492f366c70ff8e89766659c4df5b5fa3396144e",
+    "published_on": "2026-12-11",
+    "license": "AGPL-3.0-only",
+    "base": "Upstream tree at the pinned commit without catalogue/media/ (Gym visual) and screenshot/marketing artwork; adds the gymplus/ catalogue service. See GYMPLUS.md in the fork."
+  }
 }

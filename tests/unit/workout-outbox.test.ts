@@ -205,18 +205,89 @@ describe('retry behaviour', () => {
     assert.equal(entryView(failed).message, WORKOUT_SYNC_COPY.failed.event_id_conflict);
   });
 
-  test('401 and 403 stop the flush and keep every event as failed with an actionable message', async () => {
-    for (const [status, code] of [[401, 'unauthenticated'], [403, 'membership_inactive']] as const) {
-      const box = new WorkoutOutbox(new MemoryOutboxStore());
-      await box.record(GYM, randomUUID(), set(1));
-      await box.record(GYM, randomUUID(), set(2));
-      const report = await box.flush({ push: async () => ({ ok: false, status }) });
-      assert.equal(report.stopped, code);
-      const entries = await box.entries();
-      assert.equal(entries.length, 2);
-      assert.ok(entries.every((e) => e.state === 'failed' && e.last_error === code));
-      assert.equal(entryView(entries[0]!).message, WORKOUT_SYNC_COPY.failed[code]);
+  test('401 stops the whole flush across every gym queue; entries stay pending and resume after sign-in', async () => {
+    const server = fakeServer();
+    const box = new WorkoutOutbox(new MemoryOutboxStore());
+    for (const gym of [GYM, 'ntinda-strength-lab', 'third-gym']) {
+      await box.record(gym, randomUUID(), set(1));
+      await box.record(gym, randomUUID(), set(2));
     }
+    let requests = 0;
+    const report = await box.flush({ push: async () => (requests++, { ok: false, status: 401 }) });
+    assert.equal(report.stopped, 'unauthenticated');
+    assert.equal(requests, 1, 'no other gym is tried with the same expired session');
+    let entries = await box.entries();
+    assert.equal(entries.length, 6);
+    assert.ok(entries.every((e) => e.state === 'pending' && e.attempts === 0), 'not failed, no attempt counted');
+    const view = entryView(entries.find((e) => e.last_error === 'unauthenticated')!);
+    assert.deepEqual([view.badge, view.message], ['pending', WORKOUT_SYNC_COPY.signed_out]);
+
+    // Signed in again: the next flush syncs everything without a manual Retry.
+    await box.flush({ push: async (g, ev) => ({ ok: true, results: await server.handle(g, ev) }) });
+    entries = await box.entries();
+    assert.ok(entries.every((e) => e.state === 'synced'));
+    assert.equal(server.stored.size, 6);
+  });
+
+  test('network/server outages stop the whole flush; 403 fails only that gym and other gyms still sync', async () => {
+    const box = new WorkoutOutbox(new MemoryOutboxStore());
+    await box.record(GYM, randomUUID(), set(1));
+    await box.record('ntinda-strength-lab', randomUUID(), set(2));
+    let calls = 0;
+    const offline = await box.flush({ push: async () => (calls++, { ok: false, status: 503 }) });
+    assert.deepEqual([offline.stopped, calls], ['server_unavailable', 1]);
+
+    const fresh = new WorkoutOutbox(new MemoryOutboxStore());
+    await fresh.record(GYM, randomUUID(), set(1));
+    await fresh.record(GYM, randomUUID(), set(2));
+    const other = await fresh.record('ntinda-strength-lab', randomUUID(), set(3));
+    const server = fakeServer();
+    const report = await fresh.flush({
+      push: async (gym, ev) => (gym === GYM ? { ok: false, status: 403 } : { ok: true, results: await server.handle(gym, ev) }),
+    });
+    assert.equal(report.stopped, 'membership_inactive');
+    const entries = await fresh.entries();
+    for (const e of entries.filter((x) => x.gym === GYM)) {
+      assert.deepEqual([e.state, e.last_error], ['failed', 'membership_inactive']);
+      assert.equal(entryView(e).message, WORKOUT_SYNC_COPY.failed.membership_inactive);
+    }
+    assert.equal(entries.find((e) => e.event.event_id === other.event_id)!.state, 'synced');
+  });
+
+  test('batches stay under the byte budget, and a 413 splits the batch instead of failing it', async () => {
+    const server = fakeServer();
+    const box = new WorkoutOutbox(new MemoryOutboxStore());
+    for (let i = 0; i < 50; i++) await box.record(GYM, randomUUID(), set(i));
+    const sizes: number[] = [];
+    await box.flush({
+      async push(g, ev) {
+        sizes.push(JSON.stringify({ events: ev }).length);
+        return { ok: true, results: await server.handle(g, ev) };
+      },
+    });
+    assert.ok(sizes.length >= 2, 'a 50-event queue (~17 KiB) is sent in several requests');
+    assert.ok(sizes.every((n) => n < 16 * 1024), `every request fits the default 16 KiB limit: ${sizes}`);
+    assert.equal(server.stored.size, 50);
+
+    // A server with a smaller limit answers 413: the outbox halves until requests fit.
+    const small = fakeServer();
+    const box2 = new WorkoutOutbox(new MemoryOutboxStore());
+    for (let i = 0; i < 20; i++) await box2.record(GYM, randomUUID(), set(i));
+    const report = await box2.flush({
+      async push(g, ev) {
+        if (JSON.stringify({ events: ev }).length > 2048) return { ok: false, status: 413 };
+        return { ok: true, results: await small.handle(g, ev) };
+      },
+    });
+    assert.deepEqual([report.synced, report.failed, small.stored.size], [20, 0, 20]);
+    assert.ok((await box2.entries()).every((e) => e.state === 'synced'));
+
+    // Only an event that is too large on its own fails (visibly, recoverable by Discard).
+    const box3 = new WorkoutOutbox(new MemoryOutboxStore());
+    await box3.record(GYM, randomUUID(), set(1));
+    await box3.flush({ push: async () => ({ ok: false, status: 413 }) });
+    const [only] = await box3.entries();
+    assert.deepEqual([only!.state, only!.last_error, entryView(only!).can_discard], ['failed', 'invalid_event', true]);
   });
 
   test('nothing disappears implicitly: discard only removes failed entries on request; prune only old synced ones', async () => {

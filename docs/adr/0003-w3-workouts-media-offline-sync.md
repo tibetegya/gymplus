@@ -33,10 +33,19 @@ The adapter enforces these rules whatever the fork sends:
 - **Pin check.** If `upstream_commit` is not the pinned commit, the catalogue
   is unavailable (`503 catalog_unavailable`). An unpinned upstream is never
   served.
-- **AGPL §13.** It refuses to serve without an `https` `source_url` and a
-  40-hex `source_commit`. Every catalogue response carries
+- **AGPL §13.** It refuses to serve without a 40-hex `source_commit` and
+  unless `source_url` is exactly the published fork,
+  https://github.com/tibetegya/opengym-gymplus (`OPENGYM_FORK`, otherwise
+  `503`, reason `source_mismatch`). Every catalogue response carries
   `source.attribution`, the upstream pin and the modified-source link, and the
   UI shows them as a "Source" link.
+- **The published fork** is https://github.com/tibetegya/opengym-gymplus
+  (AGPL-3.0, first commit `a492f366c70ff8e89766659c4df5b5fa3396144e`). It is
+  a fresh import of the pinned upstream tree without Gym visual media (none in
+  its history either), plus a dependency-free `gymplus/` service that
+  implements the contract above. Production wiring is
+  `createCatalogProviderFromEnv()`, which reads `OPENGYM_FORK_URL` (the
+  internal URL of that service).
 - **Text only.** Only whitelisted text fields are mapped. Every other upstream
   field is dropped, including `media`, `images`, `gifUrl` and anything else.
   Free text that contains a URL, a `catalogue/media/` path or "Gym visual" is
@@ -147,19 +156,48 @@ or a reinstall reconciles from it.
 `GET /api/workouts/exercises` returns the catalogue to members only, with an
 `ETag` (`304` on `If-None-Match`), for offline caching.
 
-**Subscription state stays server-authoritative.** Sync never reads or writes
-subscriptions or entitlements. Logging requires an *active membership*. It
-does not require a live subscription, because the log is the member's own data
-and gym entry is gated by W4. A lapsed member can still record a home workout.
+**Owner decision: gate on active gym membership only.** Push *and* pull
+require an active, in-window membership of the selected gym, in any role. They
+do not require a live subscription or entitlement. Sync never reads or writes
+subscriptions or entitlements, so that state stays server-authoritative, and
+gym entry stays gated by W4. A member whose subscription has lapsed can still
+log and read their workouts.
+
+History follows the same rule:
+
+- When a membership is suspended or ended, its events stay stored. The table
+  is append-only with an FK restrict.
+- They are no longer served: the API answers `403` and RLS uses
+  `private.my_active_membership_ids()`.
+- They become visible again if the membership is reactivated.
+- Active trainers, owners and admins of the gym can still read them for
+  coaching.
 
 ### 5. Offline outbox (`src/domain/workout-outbox.ts`, client-safe)
 
-- `record()` writes to durable local storage first, so it works offline. That
-  is IndexedDB in the PWA (the `OutboxStore` interface) and memory in tests.
-  The event and its key are fixed at that moment and never rewritten.
+- `record()` writes to durable local storage first, so it works offline. The
+  event and its key are fixed at that moment and never rewritten.
+- **Durable store: `IdbOutboxStore`** (`src/domain/idb-outbox-store.ts`).
+  - It opens one IndexedDB database per signed-in user
+    (`IdbOutboxStore.open({ userKey })`). A second account on the same phone
+    never sees or pushes another account's events.
+  - `putMany` is a single readwrite transaction (`durability: 'strict'`) that
+    resolves on `complete`. A failing entry aborts the whole write.
+  - `nextSeq` is a persistent counter, so `client_seq` keeps increasing
+    across reloads.
+  - Tests run it on fake-indexeddb, covering reloads, a crash mid-sync,
+    failed-entry persistence, account isolation and atomicity.
+  - The PWA should also call `navigator.storage.persist()` once.
+  - `MemoryOutboxStore` is for tests only.
 - `flush(transport)`:
-  - It sends due entries in `client_seq` order, per gym, in batches of 50.
-    Concurrent calls share one in-flight flush.
+  - It sends due entries in `client_seq` order, per gym. A batch holds at
+    most 50 events **and** at most 12 KiB of event JSON
+    (`MAX_SYNC_BATCH_BYTES`), so every request fits even the default 16 KiB
+    `toNodeHandler` limit. A full 50-event batch is about 17 KiB.
+  - Concurrent calls share one in-flight flush.
+  - A **413** (`toNodeHandler` answers `413 payload_too_large`, not `400`)
+    halves the batch and resends the halves. Only a single event that is too
+    large on its own becomes `failed: invalid_event`.
   - Entries left in `syncing` by a crash are resent, and the server answers
     `duplicate`.
 - Retry policy:
@@ -167,9 +205,16 @@ and gym entry is gated by W4. A lapsed member can still record a home workout.
     jitter: 2 s doubling up to 10 min. A `429` is treated the same way but
     honours `Retry-After`.
   - After 10 failed attempts the entry becomes `failed` (`retry_exhausted`).
-  - **401** marks the batch `failed: unauthenticated` and **403** marks it
-    `failed: membership_inactive`. Both stop the flush.
-  - Any other 4xx marks the batch `failed: invalid_event`.
+  - **Account-wide or network-wide problems stop the whole flush, across
+    every gym queue.** These are 401, network errors, 429, 5xx, 404 and 408.
+    Entries in other gyms are not tried with the same session or outage.
+  - On **401** (session expired) the entries stay `pending`, with no attempt
+    counted and the "sign in again" copy. They sync automatically after
+    re-authentication, without a manual Retry.
+  - **Gym-specific problems stop only that gym's queue**, and other gyms
+    still sync:
+    - **403** marks the batch `failed: membership_inactive`;
+    - any other 4xx marks it `failed: invalid_event`.
 - **Nothing disappears silently.** Failed entries stay until the member taps
   **Retry** (same event and key, so the server dedupes it) or **Discard**
   (failed entries only). `pruneSynced` removes only synced entries older than
@@ -184,9 +229,9 @@ Every logged set shows one badge (`entryView`). Copy comes from
 
 | Badge | When | Action |
 | --- | --- | --- |
-| **Pending** | queued, or retrying automatically (message says which) | Sync now (when retrying) |
+| **Pending** | queued, retrying automatically, or waiting for sign-in (message says which) | Sync now (when retrying) |
 | **Synced** | `accepted` or `duplicate`. A retried set appears once, as synced | none |
-| **Failed** | rejected, retries exhausted, signed out, or membership inactive (each with its own message) | Retry, Discard |
+| **Failed** | rejected, retries exhausted, or membership inactive (each with its own message) | Retry, Discard |
 
 The workout screen renders `foldWorkoutLog(mergeEvents(pulled, outbox))`. The
 catalogue screen shows the `source` attribution and the "Source" link.
@@ -195,7 +240,7 @@ catalogue screen shows the `source` attribution and the "Source" link.
 
 | Table | Client SELECT | Client writes | service_role |
 | --- | --- | --- | --- |
-| `workout_events` | own rows (any membership status); owner/admin/**trainer** of the gym. Front-desk staff: none | none (server-only ingestion) | SELECT, INSERT. An append-only trigger blocks UPDATE/DELETE for everyone, including the owner |
+| `workout_events` | own rows while the membership is active; active owner/admin/**trainer** of the gym. Front-desk staff: none | none (server-only ingestion) | SELECT, INSERT. An append-only trigger blocks UPDATE/DELETE for everyone, including the owner |
 
 The table follows the W1 rules:
 
@@ -204,16 +249,21 @@ The table follows the W1 rules:
 - Supabase default privileges revoked;
 - no new public functions.
 
-Workout rows are **not** row-audited, because one audit row per set would
-swamp `audit_events`. Denials and conflicts are audited by the server, and the
-event table is itself an immutable ledger.
+**Owner decision: keep the append-only log and add no generic W1 row-audit
+writes.** Workout rows have no `audit_row_change` trigger, because one audit
+row per set would swamp `audit_events`. The server audits denials
+(`workout.sync_denied`, `tenant.access_denied`) and conflicts
+(`workout.event_conflict`). The event table is itself an immutable ledger:
+`service_role` has only SELECT/INSERT, and an append-only trigger blocks
+UPDATE/DELETE even for the table owner.
 
 ## Tests
 
 | Area | File |
 | --- | --- |
 | Validation, gym-bound keys, fold permutations, ordering, merge | `tests/unit/workouts.test.ts` |
-| Outbox: offline, lost response, crash recovery, single flight, batching, backoff/Retry-After, exhaustion, rejections, 401/403, retry/discard/prune, fetch transport | `tests/unit/workout-outbox.test.ts` |
+| Outbox: offline, lost response, crash recovery, single flight, batching (count and bytes), 413 split, backoff/Retry-After, exhaustion, rejections, 401 stopping all gym queues and resuming, 403/outage isolation, retry/discard/prune, fetch transport | `tests/unit/workout-outbox.test.ts` |
+| IndexedDB store: reload survival, persistent seq, crash mid-sync, failed persistence, per-user isolation, atomic putMany | `tests/unit/idb-outbox-store.test.ts` |
 | Media/licence boundary: upstream media stripped, pin and source checks, inventory fail-closed, URL guard, no media files, no AGPL source, pin parity | `tests/unit/exercise-media-boundary.test.ts` |
 | RLS isolation, no client writes, append-only, grants, composite FK, at-most-once constraints | `tests/db/w3-workouts-rls.test.ts` |
 | End to end, with outbox → API → Postgres and over real HTTP | `tests/api/workout-sync.test.ts` |
@@ -229,19 +279,21 @@ The end-to-end tests cover:
 - the lapsed-subscription policy;
 - the pull cursor;
 - suspension while offline, with recovery;
-- rate-limit backoff.
+- rate-limit backoff;
+- 50 events through the default 16 KiB HTTP limit;
+- 413 split;
+- active-membership-only push and pull, with history retained and restored.
 
 ## Consequences and follow-ups
 
-- **Owner action before launch:** publish the modified openGym fork (AGPL)
-  and record its URL in `THIRD_PARTY_NOTICES.md`. At runtime the URL already
-  reaches members through `/gymplus/v1/meta` → `source.modified_source_url`,
-  and the adapter refuses to serve without it.
-- The PWA must implement `OutboxStore` on IndexedDB. Use one transaction per
-  `putMany` and a persistent `nextSeq`, and call `flush` on `online`, on app
-  start and on a timer.
+- The fork is published (see §1). A redeploy of the fork may serve a later
+  commit of the same repository, and members always see the deployed commit.
+- The PWA shell, which does not exist yet, must open
+  `IdbOutboxStore.open({ userKey })` per signed-in user. It must call `flush`
+  on `online`, on app start, on a timer and after sign-in.
 - Rate limit `workout_user` (240 per 10 min) lives in `DEFAULT_RATE_LIMITS`
   for W5 tuning.
 - Mount the API with
-  `combineApis(createOnboardingApi(…), createWorkoutApi(…))` and allow
-  `WORKOUT_MAX_BODY_BYTES` (64 KiB) request bodies.
+  `combineApis(createOnboardingApi(…), createWorkoutApi(…))`.
+  `WORKOUT_MAX_BODY_BYTES` (64 KiB) is the recommended body limit. The
+  outbox's byte budget keeps it working under the 16 KiB default too.
