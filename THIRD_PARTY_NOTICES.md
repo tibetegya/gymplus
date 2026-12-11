@@ -7,9 +7,16 @@ Workout tracking is powered by a modified version of **openGym** — Copyright (
 
 - Upstream: https://github.com/DuarteSantos8/openGym
 - Pinned release: v1.4.6, commit `97f0c91925106f505838e22e7cdc9ce49a323deb`
-- Modified source: public AGPL fork (URL recorded by W3 when the fork is published)
+- Modified source: public AGPL fork. Its URL and commit are served at runtime
+  by the fork (`/gymplus/v1/meta`) and shown on the catalogue/About screen
+  (`source.modified_source_url`); record the URL here when the owner publishes
+  the fork (pre-launch).
+- Integration: REST only (`src/server/workouts/opengym-adapter.ts`); no openGym
+  code in this repository. Exercise text keeps its licence per entry
+  (`text_license`: AGPL-3.0-only, or MIT for ExerciseDB-derived text).
 
-openGym's exercise media (Gym visual) is **not** used by Gymplus. See
+openGym's exercise media (Gym visual) is **not** used by Gymplus; exercises
+show approved inventory media or a Gymplus-owned placeholder. See
 [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md).
 
 ## npm dependencies

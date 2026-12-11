@@ -6,10 +6,15 @@ PostgreSQL row-level security, server-authoritative entitlements,
 provider-independent transaction states, device registrations and an
 append-only audit trail; and **W2 onboarding**: gym join by QR token or
 directory, Supabase Auth handoff, tenant theming/configuration, role-aware
-onboarding, and explicit device registration, replacement and recovery.
+onboarding, and explicit device registration, replacement and recovery; and
+**W3 workouts**: the pinned openGym exercise catalogue over a REST adapter,
+a commercially safe media boundary (approved media or placeholder), and
+offline-first workout logging with an idempotent outbox and server
+reconciliation.
 
 - Architecture & access matrix: [docs/adr/0001-w1-foundation-stack-and-tenancy.md](docs/adr/0001-w1-foundation-stack-and-tenancy.md)
 - W2 onboarding (API, join tokens, devices, contracts for W3/W4): [docs/adr/0002-w2-onboarding-join-theming-devices.md](docs/adr/0002-w2-onboarding-join-theming-devices.md)
+- W3 workouts (openGym adapter, media boundary, outbox, sync API, UX states): [docs/adr/0003-w3-workouts-media-offline-sync.md](docs/adr/0003-w3-workouts-media-offline-sync.md)
 - openGym / AGPL / exercise-media boundary: [docs/licensing/OPENGYM_BOUNDARY.md](docs/licensing/OPENGYM_BOUNDARY.md)
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - P1 sales lead pipeline (separate `sales` schema, human-reviewed, no outreach):
@@ -26,9 +31,11 @@ src/domain/            client-safe contracts (states, redaction, media inventory
 src/domain/leads/      P1: Places allow-list, normalization, Uganda phones, scoring, review states
 src/server/            server-only code (secrets, caller context, tenant scope, audit)
 src/server/onboarding/ W2 API: auth handoff, join tokens, directory, home, devices
+src/domain/workouts.ts, workout-outbox.ts, exercise-*.ts   W3 client-safe contracts + offline outbox
+src/server/workouts/   W3 API: openGym catalogue adapter, workout sync/reconciliation
 src/server/leads/      P1: Places API adapter, ingestion pipeline, review/opt-out/retention
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
-tests/api/             W2 API flows against a per-file clone of the fixture database
+tests/api/             W2/W3 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
 ```
 

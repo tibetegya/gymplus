@@ -2,7 +2,7 @@
   "name": "gymplus",
   "version": "0.1.0",
   "private": true,
-  "description": "Gymplus multi-tenant Gym OS: W1 identity/tenancy/RLS/entitlements/audit foundation and W2 member onboarding",
+  "description": "Gymplus multi-tenant Gym OS: W1 identity/tenancy/RLS/entitlements/audit foundation, W2 member onboarding and W3 workouts with offline sync",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {

@@ -3,3 +3,7 @@
 export * from './domain/states.ts';
 export * from './domain/redaction.ts';
 export * from './domain/onboarding.ts';
+export * from './domain/workouts.ts';
+export * from './domain/workout-outbox.ts';
+export * from './domain/exercise-media.ts';
+export * from './domain/exercise-catalog.ts';
