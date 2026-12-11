@@ -18,3 +18,9 @@ export const LEAD_REVIEW_TRANSITIONS: Record<LeadReviewStatus, readonly LeadRevi
 export function canTransitionReview(from: LeadReviewStatus, to: LeadReviewStatus): boolean {
   return LEAD_REVIEW_TRANSITIONS[from].includes(to);
 }
+
+/** Fixed review reason codes (sales.leads.review_reason). No free text is stored. */
+export const LEAD_REVIEW_REASONS = [
+  'good_fit', 'needs_more_info', 'not_a_gym', 'closed', 'duplicate', 'out_of_area', 'requested_no_contact', 'other',
+] as const;
+export type LeadReviewReason = (typeof LEAD_REVIEW_REASONS)[number];

@@ -7,10 +7,11 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import type { ClientBase } from 'pg';
 import { LEAD_REVIEW_STATUSES, LEAD_REVIEW_TRANSITIONS } from '../../src/domain/leads/review.ts';
+import { PlacesLiveGateError } from '../../src/server/leads/live-gate.ts';
 import { ingestPlaces, runLeadIngestion } from '../../src/server/leads/pipeline.ts';
-import { StaticPlacesSource } from '../../src/server/leads/places-source.ts';
+import { PlacesApiError, StaticPlacesSource, type PlacesSource } from '../../src/server/leads/places-source.ts';
 import { deleteLeadByPlaceId, LeadReviewError, purgeExpiredPlaceCache, setLeadReview } from '../../src/server/leads/review.ts';
-import { anon, as, PERMISSION_DENIED, rejects, rows, service, switchTo, U, user } from '../helpers/db.ts';
+import { anon, as as asCaller, PERMISSION_DENIED, rejects, rows, service, switchTo, U, user } from '../helpers/db.ts';
 
 const fixture = JSON.parse(
   readFileSync(new URL('../fixtures/leads/places-text-search-kampala.json', import.meta.url), 'utf8'),
@@ -21,6 +22,25 @@ const P2 = 'ChIJFixtureGym0000000002';
 const source = new StaticPlacesSource(fixture.places);
 
 const ingest = (c: ClientBase, opts = {}) => runLeadIngestion(c, source, QUERY, opts);
+const REVIEWER = 'ops:reviewer-1';
+
+/** Seeds the operator allow-list as the database owner (as a deployment would), then runs as `caller`. */
+async function as<T>(caller: Parameters<typeof asCaller>[0], fn: (c: ClientBase) => Promise<T>): Promise<T> {
+  return asCaller(caller, async (c) => {
+    await c.query('reset role');
+    await c.query(
+      `insert into sales.operators (operator_ref, active, deactivated_at)
+       values ($1, true, null), ('ops:former', false, now()) on conflict do nothing`,
+      [REVIEWER],
+    );
+    await switchTo(c, caller);
+    return fn(c);
+  });
+}
+
+/** Makes every cached row look 40 days old (expired 10 days ago). */
+const ageCache = (c: ClientBase) =>
+  c.query(`update sales.lead_place_cache set fetched_at = now() - interval '40 days', expires_at = now() - interval '10 days'`);
 
 async function snapshot(c: ClientBase) {
   return (
@@ -80,11 +100,11 @@ describe('AC1: idempotent reruns', () => {
   test('a rerun preserves human review decisions', async () => {
     await as(service, async (c) => {
       await ingest(c);
-      await setLeadReview(c, { leadId: await leadId(c, P1), to: 'approved', reviewer: 'ops:reviewer-1' });
+      await setLeadReview(c, { leadId: await leadId(c, P1), to: 'approved', reviewer: REVIEWER, reason: 'good_fit' });
       const r = await ingest(c);
       assert.equal(r.inserted, 0);
       const { rows: [l] } = await c.query(`select review_status, reviewed_by from sales.leads where place_id = $1`, [P1]);
-      assert.deepEqual(l, { review_status: 'approved', reviewed_by: 'ops:reviewer-1' });
+      assert.deepEqual(l, { review_status: 'approved', reviewed_by: REVIEWER });
     });
   });
 
@@ -227,7 +247,7 @@ describe('AC3: no prohibited third-party content, no outreach', () => {
     );
     assert.deepEqual(
       tables.map((t) => t.table_name).sort(),
-      ['lead_events', 'lead_ingestion_runs', 'lead_place_cache', 'lead_suppressions', 'leads'],
+      ['lead_events', 'lead_ingestion_runs', 'lead_place_cache', 'lead_suppressions', 'leads', 'operators'],
     );
   });
 
@@ -257,12 +277,13 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
     await as(service, async (c) => {
       await ingest(c);
       const id = await leadId(c, P1);
-      for (const to of ['approved', 'rejected', 'pending_review'] as const) {
-        await setLeadReview(c, { leadId: id, to, reviewer: 'ops:reviewer-1', note: `moved to ${to}` });
+      for (const [to, reason] of [['approved', 'good_fit'], ['rejected', 'out_of_area'], ['pending_review', 'needs_more_info']] as const) {
+        await setLeadReview(c, { leadId: id, to, reviewer: REVIEWER, reason });
       }
-      const { rows: [l] } = await c.query(`select review_status, reviewed_by, reviewed_at from sales.leads where id = $1`, [id]);
+      const { rows: [l] } = await c.query(`select review_status, reviewed_by, reviewed_at, review_reason from sales.leads where id = $1`, [id]);
       assert.equal(l.review_status, 'pending_review');
-      assert.equal(l.reviewed_by, 'ops:reviewer-1');
+      assert.equal(l.review_reason, 'needs_more_info');
+      assert.equal(l.reviewed_by, REVIEWER);
       assert.ok(l.reviewed_at instanceof Date);
       const ev = await c.query(
         `select actor_type, actor_ref, metadata from sales.lead_events where action = 'lead.review_changed' and lead_id = $1 order by id`,
@@ -271,9 +292,9 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
       assert.equal(ev.rows.length, 3);
       for (const e of ev.rows) {
         assert.equal(e.actor_type, 'operator');
-        assert.equal(e.actor_ref, 'ops:reviewer-1');
-        assert.ok(!JSON.stringify(e.metadata).includes('moved to'), 'review notes are not copied into audit');
+        assert.equal(e.actor_ref, REVIEWER);
       }
+      assert.deepEqual(ev.rows.map((e) => e.metadata.reason).sort(), ['good_fit', 'needs_more_info', 'out_of_area']);
     });
   });
 
@@ -281,8 +302,8 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
     await as(service, async (c) => {
       await ingest(c);
       const id = await leadId(c, P1);
-      await setLeadReview(c, { leadId: id, to: 'rejected', reviewer: 'ops:reviewer-1' });
-      await assert.rejects(setLeadReview(c, { leadId: id, to: 'approved', reviewer: 'ops:reviewer-1' }), LeadReviewError);
+      await setLeadReview(c, { leadId: id, to: 'rejected', reviewer: REVIEWER });
+      await assert.rejects(setLeadReview(c, { leadId: id, to: 'approved', reviewer: REVIEWER }), LeadReviewError);
       await assert.rejects(setLeadReview(c, { leadId: id, to: 'approved', reviewer: 'bad reviewer!' }), LeadReviewError);
       await c.query('savepoint s');
       await assert.rejects(c.query(`update sales.leads set review_status = 'approved' where id = $1`, [id]), /invalid lead review transition/);
@@ -303,7 +324,7 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
       await c.query('rollback to savepoint s');
       await assert.rejects(
         c.query(`update sales.leads set place_id = 'ChIJFixtureMovedPlace1' where id = $1`, [id2]),
-        /immutable/,
+        /immutable|permission denied/,
       );
     });
   });
@@ -312,10 +333,10 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
     await as(service, async (c) => {
       await ingest(c);
       const id = await leadId(c, P1);
-      await setLeadReview(c, { leadId: id, to: 'do_not_contact', reviewer: 'ops:reviewer-1' });
+      await setLeadReview(c, { leadId: id, to: 'do_not_contact', reviewer: REVIEWER });
       const sup = await c.query(`select reason, recorded_by from sales.lead_suppressions where place_id = $1`, [P1]);
-      assert.deepEqual(sup.rows, [{ reason: 'do_not_contact', recorded_by: 'ops:reviewer-1' }]);
-      await assert.rejects(setLeadReview(c, { leadId: id, to: 'pending_review', reviewer: 'ops:reviewer-1' }), LeadReviewError);
+      assert.deepEqual(sup.rows, [{ reason: 'do_not_contact', recorded_by: REVIEWER }]);
+      await assert.rejects(setLeadReview(c, { leadId: id, to: 'pending_review', reviewer: REVIEWER }), LeadReviewError);
       const r = await ingest(c);
       assert.equal(r.suppressed, 1);
       assert.equal(r.unchanged, 4);
@@ -357,8 +378,8 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
         )).rows[0];
       const before = await count();
       await ingest(c);
-      await setLeadReview(c, { leadId: await leadId(c, P1), to: 'approved', reviewer: 'ops:reviewer-1' });
-      await deleteLeadByPlaceId(c, { placeId: P2, reason: 'opt_out', recordedBy: 'ops:reviewer-1' });
+      await setLeadReview(c, { leadId: await leadId(c, P1), to: 'approved', reviewer: REVIEWER });
+      await deleteLeadByPlaceId(c, { placeId: P2, reason: 'opt_out', recordedBy: REVIEWER });
       assert.deepEqual(await count(), before);
     });
   });
@@ -367,7 +388,8 @@ describe('AC4: explicit human review, separate from gym/member authorization', (
 describe('retention, opt-out and deletion', () => {
   test('cached Places content expires and is purged; durable lead rows remain; a rerun refreshes it', async () => {
     await as(service, async (c) => {
-      await ingest(c, { now: new Date(Date.now() - 40 * 86_400_000) });
+      await ingest(c);
+      await ageCache(c);
       const purged = await purgeExpiredPlaceCache(c);
       assert.equal(purged, 5);
       assert.equal(Number((await c.query('select count(*) from sales.lead_place_cache')).rows[0].count), 0);
@@ -380,11 +402,59 @@ describe('retention, opt-out and deletion', () => {
     });
   });
 
-  test('cache TTL is capped at 30 days in code and in the database', async () => {
+  test('every ingestion run deletes expired cache rows before it fetches (execution, not just validation)', async () => {
+    await as(service, async (c) => {
+      await ingest(c);
+      await ageCache(c);
+      const r = await ingestPlaces(c, [], QUERY);
+      assert.equal(r.purgedExpired, 5);
+      assert.equal(Number((await c.query('select count(*) from sales.lead_place_cache')).rows[0].count), 0);
+      const { rows: [run] } = await c.query(`select counts from sales.lead_ingestion_runs where id = $1`, [r.runId]);
+      assert.equal(run.counts.purged_expired, 5);
+    });
+  });
+
+  test('npm run leads:purge deletes expired rows as service_role (operational command)', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const out = spawnSync(process.execPath, ['scripts/purge-lead-cache.ts'], {
+      cwd: new URL('../..', import.meta.url).pathname,
+      env: { ...process.env, LEADS_DATABASE_URL: process.env.TEST_DATABASE_URL },
+      encoding: 'utf8',
+    });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /^purged \d+ expired lead_place_cache rows/);
+    assert.ok(!out.stdout.includes('postgres://') && !out.stderr.includes('postgres://'));
+  });
+
+  test('pg_cron schedule: installed by sales.schedule_cache_purge() when pg_cron exists, absent otherwise', async () => {
+    await asCaller(service, async (c) => {
+      await c.query('reset role');
+      assert.equal((await c.query(`select sales.schedule_cache_purge() as ok`)).rows[0].ok, false, 'no pg_cron in plain Postgres');
+      assert.equal((await c.query(`select sales.cache_purge_scheduled() as ok`)).rows[0].ok, false);
+      await installFakePgCron(c);
+      assert.equal((await c.query(`select sales.schedule_cache_purge() as ok`)).rows[0].ok, true);
+      const job = (await c.query(`select jobname, schedule, command, active from cron.job`)).rows;
+      assert.deepEqual(job, [{
+        jobname: 'p1-purge-lead-place-cache', schedule: '17 3 * * *', command: 'select sales.purge_expired_place_cache()', active: true,
+      }]);
+      await switchTo(c, service);
+      assert.equal((await c.query(`select sales.cache_purge_scheduled() as ok`)).rows[0].ok, true);
+      await assert.rejects(c.query(`select sales.schedule_cache_purge()`), /permission denied/);
+    });
+  });
+
+  test('cache TTL is capped at 30 days and fetch time cannot produce already-expired rows', async () => {
     await as(service, async (c) => {
       await assert.rejects(ingest(c, { cacheTtlDays: 31 }), RangeError);
       await assert.rejects(ingest(c, { cacheTtlDays: 0 }), RangeError);
+      await assert.rejects(ingest(c, { now: new Date(Date.now() - 40 * 86_400_000) }), /already be expired/);
+      await assert.rejects(ingest(c, { now: new Date(Date.now() + 86_400_000) }), /future/);
+      await assert.rejects(ingest(c, { now: new Date('nope') }), RangeError);
+      assert.equal(Number((await c.query('select count(*) from sales.lead_ingestion_runs')).rows[0].count), 0, 'rejected before any write');
     });
+  });
+
+  test('cache TTL is capped at 30 days in the database too', async () => {
     await as(service, async (c) => {
       await ingest(c, { cacheTtlDays: 7 });
       const { rows: [x] } = await c.query(`select expires_at - fetched_at as ttl from sales.lead_place_cache limit 1`);
@@ -400,7 +470,7 @@ describe('retention, opt-out and deletion', () => {
     await as(service, async (c) => {
       await ingest(c);
       const id = await leadId(c, P1);
-      assert.deepEqual(await deleteLeadByPlaceId(c, { placeId: P1, reason: 'opt_out', recordedBy: 'ops:reviewer-1' }), { deleted: true });
+      assert.deepEqual(await deleteLeadByPlaceId(c, { placeId: P1, reason: 'opt_out', recordedBy: REVIEWER }), { deleted: true });
       assert.equal((await c.query(`select 1 from sales.leads where place_id = $1`, [P1])).rowCount, 0);
       assert.equal((await c.query(`select 1 from sales.lead_place_cache where lead_id = $1`, [id])).rowCount, 0);
       const { rows: [s] } = await c.query(`select * from sales.lead_suppressions where place_id = $1`, [P1]);
@@ -416,7 +486,7 @@ describe('retention, opt-out and deletion', () => {
       assert.equal(r.inserted, 0);
       assert.equal((await c.query(`select 1 from sales.leads where place_id = $1`, [P1])).rowCount, 0);
       // Idempotent: a repeated request is harmless.
-      assert.deepEqual(await deleteLeadByPlaceId(c, { placeId: P1, reason: 'deletion_request', recordedBy: 'ops:reviewer-1' }), { deleted: false });
+      assert.deepEqual(await deleteLeadByPlaceId(c, { placeId: P1, reason: 'deletion_request', recordedBy: REVIEWER }), { deleted: false });
     });
   });
 
@@ -436,10 +506,129 @@ describe('retention, opt-out and deletion', () => {
     });
   });
 
+  test('service_role cannot forge operator events, operators or suppressions, nor bypass deletion', async () => {
+    await as(service, async (c) => {
+      await ingest(c);
+      const tries: [string, unknown[]][] = [
+        [`insert into sales.lead_events (actor_type, actor_ref, action, result) values ('operator', 'ops:fake', 'lead.review_changed', 'success')`, []],
+        [`insert into sales.operators (operator_ref) values ('ops:minted')`, []],
+        [`insert into sales.lead_suppressions (source, place_id, reason, recorded_by) values ('google_places', $1, 'opt_out', $2)`, [P2, REVIEWER]],
+        [`delete from sales.leads where place_id = $1`, [P2]],
+      ];
+      for (const [sql, params] of tries) {
+        await c.query('savepoint s');
+        await assert.rejects(c.query(sql, params), /permission denied/, sql);
+        await c.query('rollback to savepoint s');
+      }
+      await assert.rejects(c.query(`select sales.record_ingestion_event(gen_random_uuid(), 'lead.review_changed', 'success', '{}')`), /only lead_ingestion/);
+      await c.query('rollback to savepoint s');
+    });
+  });
+
+  test('unknown or deactivated operators cannot review or record opt-outs', async () => {
+    await as(service, async (c) => {
+      await ingest(c);
+      const id = await leadId(c, P1);
+      for (const reviewer of ['ops:unknown', 'ops:former']) {
+        await c.query('savepoint s');
+        await assert.rejects(setLeadReview(c, { leadId: id, to: 'approved', reviewer }), /not an active sales operator|violates foreign key/);
+        await c.query('rollback to savepoint s');
+        await assert.rejects(deleteLeadByPlaceId(c, { placeId: P1, reason: 'opt_out', recordedBy: reviewer }), /not an active sales operator/);
+        await c.query('rollback to savepoint s');
+      }
+      assert.equal((await c.query(`select review_status from sales.leads where id = $1`, [id])).rows[0].review_status, 'pending_review');
+    });
+  });
+
   test('service_role cannot truncate or alter lead history', async () => {
     await as(service, async (c) => {
       await switchTo(c, service);
       await assert.rejects(c.query('truncate sales.lead_events'), /permission denied/);
+    });
+  });
+});
+
+async function installFakePgCron(c: ClientBase): Promise<void> {
+  // Minimal stand-in for pg_cron's cron.schedule / cron.job (rolled back with the test).
+  await c.query(`create schema cron`);
+  await c.query(`create table cron.job (jobid bigserial primary key, jobname text unique, schedule text, command text, active boolean not null default true)`);
+  await c.query(`create function cron.schedule(text, text, text) returns bigint language sql as $$
+    insert into cron.job (jobname, schedule, command) values ($1, $2, $3)
+    on conflict (jobname) do update set schedule = excluded.schedule, command = excluded.command returning jobid $$`);
+}
+
+const throwingSource = (error: Error, live = false): PlacesSource => ({
+  name: 'google_places', live, search: async () => { throw error; },
+});
+
+describe('failed runs are recorded without secrets', () => {
+  const KEY = 'fixture-places-key-not-real-0001';
+
+  test('a Places API failure marks the run failed with class + HTTP status only, and writes no leads', async () => {
+    await as(service, async (c) => {
+      const r = await runLeadIngestion(c, throwingSource(new PlacesApiError(503, `upstream said ${KEY}`)), QUERY);
+      assert.equal(r.status, 'failed');
+      assert.deepEqual(r.failure, { error: 'places_api', http_status: 503 });
+      const { rows: [run] } = await c.query(`select status, failure, finished_at from sales.lead_ingestion_runs where id = $1`, [r.runId]);
+      assert.equal(run.status, 'failed');
+      assert.deepEqual(run.failure, { error: 'places_api', http_status: 503 });
+      assert.ok(run.finished_at instanceof Date);
+      const ev = await c.query(`select result, metadata from sales.lead_events where action = 'lead_ingestion.failed'`);
+      assert.deepEqual(ev.rows, [{ result: 'error', metadata: { error: 'places_api', http_status: 503 } }]);
+      assert.equal(Number((await c.query('select count(*) from sales.leads')).rows[0].count), 0);
+      const dump = (await c.query(`select string_agg(row_to_json(x)::text, '') t from sales.lead_events x`)).rows[0].t as string;
+      assert.ok(!dump.includes(KEY));
+    });
+  });
+
+  test('an unexpected error is recorded without its message; earlier data is untouched', async () => {
+    await as(service, async (c) => {
+      await ingest(c);
+      const before = await snapshot(c);
+      const r = await runLeadIngestion(c, throwingSource(new Error(`boom ${KEY}`)), QUERY);
+      assert.deepEqual(r.failure, { error: 'unexpected' });
+      assert.deepEqual(await snapshot(c), before);
+      const runs = (await c.query(`select status, failure::text f from sales.lead_ingestion_runs order by started_at, status`)).rows;
+      assert.deepEqual(runs.map((x) => x.status).sort(), ['failed', 'succeeded']);
+      assert.ok(runs.every((x) => !(x.f ?? '').includes('boom')));
+    });
+  });
+
+  test('a database error mid-run is rolled back to the savepoint and recorded by SQLSTATE', async () => {
+    await as(service, async (c) => {
+      // Force a constraint failure on the cache insert (rolled back with the test).
+      await c.query('reset role');
+      await c.query(`alter table sales.lead_place_cache add constraint p1_test_reject check (false) not valid`);
+      await switchTo(c, service);
+      const r = await ingest(c);
+      assert.equal(r.status, 'failed');
+      assert.deepEqual(r.failure, { error: 'database', sqlstate: '23514' });
+      assert.equal(Number((await c.query('select count(*) from sales.leads')).rows[0].count), 0, 'partial writes rolled back');
+    });
+  });
+});
+
+describe('live-source preconditions', () => {
+  const liveFixture: PlacesSource = { name: 'google_places', live: true, search: async () => structuredClone(fixture.places) };
+
+  test('a live source is refused while the pg_cron purge job is not scheduled', async () => {
+    await as(service, async (c) => {
+      await assert.rejects(runLeadIngestion(c, liveFixture, QUERY), PlacesLiveGateError);
+      assert.equal(Number((await c.query('select count(*) from sales.lead_ingestion_runs')).rows[0].count), 0);
+    });
+  });
+
+  test('with the purge job scheduled, a live run proceeds and is marked live', async () => {
+    await as(service, async (c) => {
+      await c.query('reset role');
+      await installFakePgCron(c);
+      await c.query(`select sales.schedule_cache_purge()`);
+      await switchTo(c, service);
+      const r = await runLeadIngestion(c, liveFixture, QUERY);
+      assert.equal(r.status, 'succeeded');
+      assert.equal(r.inserted, 5);
+      const { rows: [run] } = await c.query(`select live from sales.lead_ingestion_runs where id = $1`, [r.runId]);
+      assert.equal(run.live, true);
     });
   });
 });

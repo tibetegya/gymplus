@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "status": "pending",
+  "reference": null,
+  "approved_by": null,
+  "approved_on": null,
+  "expires_on": null,
+  "covers": {
+    "places_cache_30_day_retention": false,
+    "terms_3_2_3_a_b_no_scraping_no_other_caching": false,
+    "terms_3_2_3_c_derived_content_lead_list_use": false,
+    "derived_score_inputs_retention": false,
+    "uganda_dppa_2019_lawful_basis_and_pdpo_registration": false,
+    "attribution_in_review_ui": false,
+    "pg_cron_purge_job_verified": false
+  },
+  "notes": "Live Places ingestion is DISABLED until the owner (with legal review) sets status to \"approved\", fills reference/approved_by/approved_on/expires_on, sets every item in covers to true in a reviewed PR, and the deployment sets P1_PLACES_LIVE_SIGNOFF to the same reference. See docs/leads/P1_LEAD_PIPELINE.md#live-use-sign-off."
+}

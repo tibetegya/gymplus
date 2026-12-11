@@ -6,6 +6,7 @@
 // test needs credentials or network access.
 import { PLACE_FIELD_MASK } from '../../domain/leads/places.ts';
 import type { SecretValue } from '../env.ts';
+import { isPlacesLiveAuthorization, PlacesLiveGateError, type PlacesLiveAuthorization } from './live-gate.ts';
 
 export interface PlacesQuery {
   /** e.g. "gyms in Kampala". Stored on the ingestion run for provenance. */
@@ -17,6 +18,8 @@ export interface PlacesQuery {
 
 export interface PlacesSource {
   readonly name: 'google_places';
+  /** True when records come from the live API (subject to the live gate and purge precondition). */
+  readonly live: boolean;
   /** Raw API `places[]` items. The pipeline sanitizes them before use. */
   search(query: PlacesQuery): Promise<unknown[]>;
 }
@@ -24,6 +27,7 @@ export interface PlacesSource {
 /** Returns committed fixture records; never touches the network. */
 export class StaticPlacesSource implements PlacesSource {
   readonly name = 'google_places' as const;
+  readonly live = false;
   readonly #records: readonly unknown[];
   constructor(records: readonly unknown[]) {
     this.#records = records;
@@ -50,17 +54,26 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
 export const PLACES_TEXT_SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
 
 /**
- * Official Places API (New) Text Search adapter. The API key travels only in
- * the X-Goog-Api-Key header (never the URL), is held as a SecretValue, and is
- * never included in errors. The field mask excludes reviews/photos/ratings.
+ * Official Places API (New) Text Search adapter. It can only be constructed
+ * with a PlacesLiveAuthorization from live-gate.ts (owner/legal sign-off +
+ * matching deployment reference); an API key alone is not accepted. The key
+ * travels only in the X-Goog-Api-Key header (never the URL), is held as a
+ * SecretValue, and is never included in errors. The field mask excludes
+ * reviews/photos/ratings.
  */
 export class GooglePlacesTextSearchSource implements PlacesSource {
   readonly name = 'google_places' as const;
+  readonly live = true;
+  readonly signoffReference: string;
   readonly #apiKey: SecretValue;
   readonly #fetch: FetchLike;
 
-  constructor(apiKey: SecretValue, fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike) {
-    this.#apiKey = apiKey;
+  constructor(authorization: PlacesLiveAuthorization, fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike) {
+    if (!isPlacesLiveAuthorization(authorization)) {
+      throw new PlacesLiveGateError(['GooglePlacesTextSearchSource requires an authorization from authorizeLivePlaces()']);
+    }
+    this.signoffReference = authorization.reference;
+    this.#apiKey = authorization.apiKey;
     this.#fetch = fetchImpl;
   }
 

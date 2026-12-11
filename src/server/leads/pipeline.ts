@@ -9,26 +9,46 @@
 //   allow-list in src/domain/leads/places.ts before anything else sees them.
 // * Never contacts anyone: this module has no messaging capability, and
 //   ingestion never changes human review state.
+// * Retention is executed, not just declared: every run first deletes expired
+//   cache rows (sales.purge_expired_place_cache), and LIVE runs refuse to start
+//   unless the daily pg_cron purge job is scheduled.
+// * Failures are recorded: the run row is written first, the work runs under a
+//   savepoint, and on error the work is rolled back while the run is marked
+//   failed with a class/HTTP status/SQLSTATE only (no messages, no secrets).
 // * `client` must already run as service_role (see withCaller) inside a
-//   transaction; the whole run commits or rolls back together.
+//   transaction; commit it to persist the run (succeeded or failed).
 import { createHash } from 'node:crypto';
 import type { ClientBase } from 'pg';
 import { normalizePlace, type NormalizedPlace } from '../../domain/leads/normalize.ts';
 import { sanitizePlace } from '../../domain/leads/places.ts';
 import { scoreInputsJson, scoreLead } from '../../domain/leads/score.ts';
-import type { PlacesQuery, PlacesSource } from './places-source.ts';
+import { PlacesLiveGateError } from './live-gate.ts';
+import { PlacesApiError, StaticPlacesSource, type PlacesQuery, type PlacesSource } from './places-source.ts';
 
 export const MAX_CACHE_TTL_DAYS = 30;
+/** Tolerated clock skew for a caller-supplied fetch time. */
+const MAX_FUTURE_SKEW_MS = 5 * 60_000;
+const DAY_MS = 86_400_000;
 
 export interface IngestionOptions {
-  /** Fetch time used for cache expiry (defaults to now). */
+  /** Fetch time used for cache expiry (defaults to now). Must not yield an already-expired row. */
   now?: Date;
   /** Days the normalized Places content may be cached; 1–30, default 30. */
   cacheTtlDays?: number;
 }
 
+export interface IngestionFailure {
+  error: 'places_api' | 'database' | 'unexpected';
+  http_status?: number;
+  sqlstate?: string;
+}
+
 export interface IngestionReport {
   runId: string;
+  status: 'succeeded' | 'failed';
+  failure: IngestionFailure | null;
+  /** Expired cache rows deleted at the start of this run. */
+  purgedExpired: number;
   fetched: number;
   inserted: number;
   updated: number;
@@ -56,40 +76,110 @@ function bump(map: Record<string, number>, key: string): void {
   map[key] = (map[key] ?? 0) + 1;
 }
 
-export async function runLeadIngestion(
-  client: ClientBase,
-  source: PlacesSource,
-  query: PlacesQuery,
-  options: IngestionOptions = {},
-): Promise<IngestionReport> {
-  const raw = await source.search(query);
-  return ingestPlaces(client, raw, query, options);
+/** Validates options and returns the cache window. Throws RangeError before anything is written. */
+export function cacheWindow(options: IngestionOptions, wallClock: number = Date.now()): { fetchedAt: Date; expiresAt: Date } {
+  const ttlDays = options.cacheTtlDays ?? MAX_CACHE_TTL_DAYS;
+  if (!Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > MAX_CACHE_TTL_DAYS) {
+    throw new RangeError(`cacheTtlDays must be an integer between 1 and ${MAX_CACHE_TTL_DAYS}`);
+  }
+  const fetchedAt = options.now ?? new Date(wallClock);
+  if (Number.isNaN(fetchedAt.getTime())) throw new RangeError('now must be a valid date');
+  if (fetchedAt.getTime() > wallClock + MAX_FUTURE_SKEW_MS) throw new RangeError('now may not be in the future');
+  const expiresAt = new Date(fetchedAt.getTime() + ttlDays * DAY_MS);
+  if (expiresAt.getTime() <= wallClock) throw new RangeError('now is so old that the cached rows would already be expired');
+  return { fetchedAt, expiresAt };
 }
 
+function describeFailure(error: unknown): IngestionFailure {
+  if (error instanceof PlacesApiError) return { error: 'places_api', http_status: error.status };
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return { error: 'database', sqlstate: code };
+  return { error: 'unexpected' };
+}
+
+/** Ingests already-fetched records (fixtures, replays). Same guarantees as runLeadIngestion. */
 export async function ingestPlaces(
   client: ClientBase,
   raw: readonly unknown[],
   query: PlacesQuery,
   options: IngestionOptions = {},
 ): Promise<IngestionReport> {
-  const ttlDays = options.cacheTtlDays ?? MAX_CACHE_TTL_DAYS;
-  if (!Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > MAX_CACHE_TTL_DAYS) {
-    throw new RangeError(`cacheTtlDays must be an integer between 1 and ${MAX_CACHE_TTL_DAYS}`);
+  return runLeadIngestion(client, new StaticPlacesSource(raw), query, options);
+}
+
+export async function runLeadIngestion(
+  client: ClientBase,
+  source: PlacesSource,
+  query: PlacesQuery,
+  options: IngestionOptions = {},
+): Promise<IngestionReport> {
+  const { fetchedAt, expiresAt } = cacheWindow(options);
+
+  if (source.live) {
+    const { rows: [sched] } = await client.query<{ ok: boolean }>(`select sales.cache_purge_scheduled() as ok`);
+    if (!sched?.ok) {
+      throw new PlacesLiveGateError(['the daily cache purge job (pg_cron p1-purge-lead-place-cache) is not scheduled']);
+    }
   }
-  const fetchedAt = options.now ?? new Date();
-  const expiresAt = new Date(fetchedAt.getTime() + ttlDays * 86_400_000);
 
   const { rows: [run] } = await client.query<{ id: string }>(
-    `insert into sales.lead_ingestion_runs (source, query_text, region_code) values ($1, $2, $3) returning id`,
-    [SOURCE, query.textQuery.slice(0, 200), query.regionCode ?? null],
+    `insert into sales.lead_ingestion_runs (source, live, query_text, region_code) values ($1, $2, $3, $4) returning id`,
+    [SOURCE, source.live, query.textQuery.slice(0, 200), query.regionCode ?? null],
   );
   const runId = run!.id;
-
   const report: IngestionReport = {
-    runId, fetched: raw.length, inserted: 0, updated: 0, unchanged: 0, refreshed: 0, suppressed: 0,
-    duplicatesInBatch: 0, rejected: {}, droppedFields: {},
+    runId, status: 'succeeded', failure: null, purgedExpired: 0, fetched: 0, inserted: 0, updated: 0, unchanged: 0,
+    refreshed: 0, suppressed: 0, duplicatesInBatch: 0, rejected: {}, droppedFields: {},
   };
 
+  await client.query('savepoint p1_ingest');
+  try {
+    const { rows: [p] } = await client.query<{ n: number }>(`select sales.purge_expired_place_cache() as n`);
+    report.purgedExpired = p?.n ?? 0;
+    const raw = await source.search(query);
+    await upsertAll(client, runId, raw, fetchedAt, expiresAt, report);
+    await client.query('release savepoint p1_ingest');
+  } catch (error) {
+    await client.query('rollback to savepoint p1_ingest');
+    const failure = describeFailure(error);
+    const failed: IngestionReport = {
+      ...report, status: 'failed', failure, purgedExpired: 0, fetched: 0, inserted: 0, updated: 0, unchanged: 0,
+      refreshed: 0, suppressed: 0, duplicatesInBatch: 0, rejected: {}, droppedFields: {},
+    };
+    await client.query(
+      `update sales.lead_ingestion_runs set status = 'failed', finished_at = now(), failure = $2::jsonb where id = $1`,
+      [runId, JSON.stringify(failure)],
+    );
+    await client.query(`select sales.record_ingestion_event($1, 'lead_ingestion.failed', 'error', $2::jsonb)`, [
+      runId, JSON.stringify(failure),
+    ]);
+    return failed;
+  }
+
+  const counts = {
+    purged_expired: report.purgedExpired, fetched: report.fetched, inserted: report.inserted, updated: report.updated,
+    unchanged: report.unchanged, refreshed: report.refreshed, suppressed: report.suppressed,
+    duplicates_in_batch: report.duplicatesInBatch, rejected: report.rejected, dropped_fields: report.droppedFields,
+  };
+  await client.query(
+    `update sales.lead_ingestion_runs set status = 'succeeded', finished_at = now(), counts = $2::jsonb where id = $1`,
+    [runId, JSON.stringify(counts)],
+  );
+  await client.query(`select sales.record_ingestion_event($1, 'lead_ingestion.completed', 'success', $2::jsonb)`, [
+    runId, JSON.stringify(counts),
+  ]);
+  return report;
+}
+
+async function upsertAll(
+  client: ClientBase,
+  runId: string,
+  raw: readonly unknown[],
+  fetchedAt: Date,
+  expiresAt: Date,
+  report: IngestionReport,
+): Promise<void> {
+  report.fetched = raw.length;
   // 1. sanitize + normalize + in-batch dedupe (first occurrence wins).
   const batch = new Map<string, NormalizedPlace>();
   for (const item of raw) {
@@ -187,20 +277,4 @@ export async function ingestPlaces(
     );
     report[outcome] += 1;
   }
-
-  const counts = {
-    fetched: report.fetched, inserted: report.inserted, updated: report.updated, unchanged: report.unchanged,
-    refreshed: report.refreshed, suppressed: report.suppressed, duplicates_in_batch: report.duplicatesInBatch,
-    rejected: report.rejected, dropped_fields: report.droppedFields,
-  };
-  await client.query(
-    `update sales.lead_ingestion_runs set status = 'succeeded', finished_at = now(), counts = $2::jsonb where id = $1`,
-    [runId, JSON.stringify(counts)],
-  );
-  await client.query(
-    `insert into sales.lead_events (actor_type, action, ingestion_run_id, result, metadata)
-     values ('service', 'lead_ingestion.completed', $1, 'success', $2::jsonb)`,
-    [runId, JSON.stringify(counts)],
-  );
-  return report;
 }

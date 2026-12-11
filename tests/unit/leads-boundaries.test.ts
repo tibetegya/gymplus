@@ -56,8 +56,23 @@ test('P1 is documented as non-blocking with Places policy, retention, consent/op
     'non-blocking', 'thin member pilot', 'place_id', '30 days', 'Attribution', 'Opt-out', 'Deletion', 'Consent',
     'Data Protection and Privacy Act', 'No outreach', 'reviews', 'photos', 'Policy-sensitive assumptions',
     'https://developers.google.com/maps/documentation/places/web-service/policies',
+    'Live-use sign-off', '3.2.3(c)', 'terms_3_2_3_c_derived_content_lead_list_use', 'P1_PLACES_LIVE_SIGNOFF',
+    'npm run leads:purge', 'pg_cron', 'sales.operators',
   ]) {
     assert.ok(doc.includes(needle), `P1_LEAD_PIPELINE.md must mention ${needle}`);
   }
   assert.match(read('README.md'), /P1[\s\S]*non-blocking/);
+});
+
+test('the committed live sign-off is pending and lists every gate precondition', async () => {
+  const { LIVE_SIGNOFF_PRECONDITIONS } = await import('../../src/server/leads/live-gate.ts');
+  const signoff = JSON.parse(read('docs/leads/places-live-signoff.json'));
+  assert.equal(signoff.status, 'pending', 'approving live use must be a deliberate, reviewed change');
+  assert.deepEqual(Object.keys(signoff.covers).sort(), [...LIVE_SIGNOFF_PRECONDITIONS].sort());
+  const doc = read('docs/leads/P1_LEAD_PIPELINE.md');
+  for (const key of LIVE_SIGNOFF_PRECONDITIONS) assert.ok(doc.includes(key), `doc must explain ${key}`);
+});
+
+test('W1 server env never reads Places settings (member pilot needs none)', () => {
+  assert.doesNotMatch(read('src/server/env.ts'), /PLACES/);
 });
