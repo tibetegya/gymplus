@@ -1,5 +1,8 @@
 // Runs the full suite: applies supabase/tests/supabase_shim.sql, every migration
-// and the two-gym seed to a fresh database, then runs `node --test`.
+// and every seed file (filename order) to a fresh database, then runs `node --test`.
+// The same schema is also built into a template database that tests needing
+// committed writes (W2 API flows) clone per test file (tests/helpers/fresh-db.ts),
+// so they never disturb the rolled-back W1 suite running in parallel.
 //
 // DATABASE_URL set   -> use that server (CI service container, local Postgres).
 // DATABASE_URL unset -> start a disposable postgres:16-alpine container via docker.
@@ -13,6 +16,7 @@ import pg from 'pg';
 const root = new URL('..', import.meta.url).pathname;
 const resetOnly = process.argv.includes('--reset-only');
 const TEST_DB = 'gymplus_test';
+const TEMPLATE_DB = 'gymplus_template';
 
 function startContainer(): { url: string; stop: () => void } {
   const id = execFileSync(
@@ -59,7 +63,10 @@ async function applySql(url: string): Promise<void> {
       .filter((name) => name.endsWith('.sql'))
       .sort()
       .map((name) => join(root, 'supabase/migrations', name)),
-    join(root, 'supabase/seed/two_gyms.sql'),
+    ...readdirSync(join(root, 'supabase/seed'))
+      .filter((name) => name.endsWith('.sql'))
+      .sort()
+      .map((name) => join(root, 'supabase/seed', name)),
   ];
   const client = new pg.Client({ connectionString: url });
   await client.connect();
@@ -84,12 +91,18 @@ async function main(): Promise<number> {
     await waitForServer(adminUrl);
     const admin = new pg.Client({ connectionString: adminUrl });
     await admin.connect();
-    await admin.query(`drop database if exists ${TEST_DB} with (force)`);
-    await admin.query(`create database ${TEST_DB}`);
+    // Leftover per-file clones from an interrupted run.
+    const stale = await admin.query<{ datname: string }>(`select datname from pg_database where datname like 'gymplus_clone_%'`);
+    for (const { datname } of stale.rows) await admin.query(`drop database if exists ${datname} with (force)`);
+    for (const db of [TEST_DB, TEMPLATE_DB]) {
+      await admin.query(`drop database if exists ${db} with (force)`);
+      await admin.query(`create database ${db}`);
+    }
     await admin.end();
 
     const testUrl = withDatabase(adminUrl, TEST_DB);
     await applySql(testUrl);
+    await applySql(withDatabase(adminUrl, TEMPLATE_DB));
     if (resetOnly) {
       console.log(`database ready: ${testUrl.replace(/:[^:@/]+@/, ':***@')}`);
       return 0;
@@ -98,7 +111,7 @@ async function main(): Promise<number> {
     const result = spawnSync(process.execPath, ['--test', 'tests/**/*.test.ts'], {
       cwd: root,
       stdio: 'inherit',
-      env: { ...process.env, TEST_DATABASE_URL: testUrl },
+      env: { ...process.env, TEST_DATABASE_URL: testUrl, TEST_ADMIN_DATABASE_URL: adminUrl, TEST_TEMPLATE_DB: TEMPLATE_DB },
     });
     return result.status ?? 1;
   } finally {
