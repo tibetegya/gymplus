@@ -33,6 +33,9 @@ export async function freshDatabase(): Promise<pg.Pool> {
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
   const pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
+  // Idle clients killed by the teardown's forced drop must not surface as
+  // uncaught errors after the tests have finished.
+  pool.on('error', () => undefined);
   after(async () => {
     await pool.end();
     await admin.query(`drop database if exists ${name} with (force)`);

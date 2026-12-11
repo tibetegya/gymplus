@@ -144,7 +144,8 @@ describe('tenant switching by request parameters is impossible (AC5)', () => {
       const bad = await fetch(`http://127.0.0.1:${port}/api/join`, { method: 'POST', body: '{not json', headers: { authorization: `Bearer ${mintJwt(U.memberB)}` } });
       assert.deepEqual([bad.status, await bad.json()], [400, { error: 'invalid_body' }]);
     } finally {
-      server.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
