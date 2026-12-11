@@ -1,0 +1,104 @@
+{
+  "_comment": "Synthetic Places API (New) Text Search response for tests. All businesses, place IDs, phone numbers and URLs are fictional. Record 1 deliberately includes prohibited fields (reviews, photos, rating, ...) that must never be persisted.",
+  "places": [
+    {
+      "id": "ChIJFixtureGym0000000001",
+      "displayName": { "text": "Fixture Fitness Kampala", "languageCode": "en" },
+      "formattedAddress": "Plot 1 Fixture Road, Kampala, Uganda",
+      "addressComponents": [
+        { "longText": "Kampala", "shortText": "Kampala", "types": ["locality", "political"] },
+        { "longText": "Uganda", "shortText": "UG", "types": ["country", "political"] }
+      ],
+      "types": ["gym", "health", "point_of_interest", "establishment"],
+      "primaryType": "gym",
+      "businessStatus": "OPERATIONAL",
+      "nationalPhoneNumber": "0772 000101",
+      "internationalPhoneNumber": "+256 772 000101",
+      "websiteUri": "https://Fixture-Fitness.example/?utm_source=google_maps#top",
+      "googleMapsUri": "https://maps.google.com/?cid=0000000000000000001",
+      "location": { "latitude": 0.3136, "longitude": 32.5811 },
+      "rating": 4.6,
+      "userRatingCount": 120,
+      "reviews": [
+        {
+          "name": "places/ChIJFixtureGym0000000001/reviews/r1",
+          "rating": 5,
+          "text": { "text": "FIXTURE-REVIEW-TEXT-MUST-NOT-PERSIST great trainers", "languageCode": "en" },
+          "authorAttribution": { "displayName": "FIXTURE-REVIEWER-NAME", "uri": "https://example.invalid/reviewer" }
+        }
+      ],
+      "photos": [
+        {
+          "name": "places/ChIJFixtureGym0000000001/photos/FIXTURE-PHOTO-REF",
+          "widthPx": 800,
+          "heightPx": 600,
+          "authorAttributions": [{ "displayName": "FIXTURE-PHOTOGRAPHER" }]
+        }
+      ],
+      "editorialSummary": { "text": "FIXTURE-EDITORIAL-SUMMARY", "languageCode": "en" }
+    },
+    {
+      "id": "ChIJFixtureGym0000000002",
+      "displayName": { "text": "  Ñtinda   Strength &  Conditioning ", "languageCode": "en" },
+      "formattedAddress": "Ntinda, Kampala, Uganda",
+      "addressComponents": [
+        { "longText": "Kampala", "shortText": "Kampala", "types": ["locality", "political"] },
+        { "longText": "Uganda", "shortText": "UG", "types": ["country", "political"] }
+      ],
+      "types": ["fitness_center", "point_of_interest"],
+      "primaryType": "fitness_center",
+      "businessStatus": "OPERATIONAL",
+      "nationalPhoneNumber": "(0414) 000-202"
+    },
+    {
+      "id": "ChIJFixtureGym0000000003",
+      "displayName": { "text": "Lakeside Yoga Fixture", "languageCode": "en" },
+      "formattedAddress": "Entebbe, Uganda",
+      "addressComponents": [
+        { "longText": "Entebbe", "shortText": "Entebbe", "types": ["locality", "political"] },
+        { "longText": "Uganda", "shortText": "UG", "types": ["country", "political"] }
+      ],
+      "types": ["yoga_studio"],
+      "primaryType": "yoga_studio",
+      "businessStatus": "CLOSED_TEMPORARILY"
+    },
+    {
+      "id": "ChIJFixtureGym0000000004",
+      "displayName": { "text": "Closed Iron Fixture Gym", "languageCode": "en" },
+      "addressComponents": [
+        { "longText": "Wakiso", "shortText": "Wakiso", "types": ["locality", "political"] },
+        { "longText": "Uganda", "shortText": "UG", "types": ["country", "political"] }
+      ],
+      "types": ["gym"],
+      "primaryType": "gym",
+      "businessStatus": "CLOSED_PERMANENTLY",
+      "internationalPhoneNumber": "+256 701 000404"
+    },
+    {
+      "id": "ChIJFixtureGym0000000005",
+      "displayName": { "text": "Cross-Border Fixture Gym", "languageCode": "en" },
+      "addressComponents": [
+        { "longText": "Nairobi", "shortText": "Nairobi", "types": ["locality", "political"] },
+        { "longText": "Kenya", "shortText": "KE", "types": ["country", "political"] }
+      ],
+      "types": ["gym"],
+      "primaryType": "gym",
+      "businessStatus": "OPERATIONAL",
+      "internationalPhoneNumber": "+254 700 000505"
+    },
+    {
+      "id": "ChIJFixtureGym0000000001",
+      "displayName": { "text": "Fixture Fitness Kampala (duplicate in same page)", "languageCode": "en" },
+      "types": ["gym"],
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "id": "ChIJFixtureNoName000007",
+      "types": ["gym"],
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "displayName": { "text": "Record without a place id", "languageCode": "en" }
+    }
+  ]
+}
