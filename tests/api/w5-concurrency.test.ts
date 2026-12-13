@@ -113,7 +113,7 @@ describe('erasure versus live access', () => {
     assert.equal((await call('GET', '/api/me/pass', { as: m.userId, gym: SLUG_A, device: m.device })).status, 403);
     const feed = (await call('GET', '/api/reception/events', { as: U.staffA, gym: SLUG_A, device: tablet })).body as { events: { memberDisplayName: string | null }[] };
     assert.ok(feed.events.every((e) => e.memberDisplayName !== 'Erin P.'), 'the erased member is no longer named on the tablet');
-    assert.equal(h.unexpected.length, 0);
+    assert.equal(h.unexpected.length, 0, h.unexpected.map(String).join('; '));
   });
 });
 
@@ -177,6 +177,6 @@ describe('erasure versus a new join (shared per-member lock)', () => {
       assert.ok(join.status === 201 || (join.status === 403 && (join.body as { error: string }).error === 'account_erased'), JSON.stringify(join.body));
       assert.equal(await activeMemberships(m.userId), 0, `round ${round}: ${key}`);
     }
-    assert.equal(h.unexpected.length, 0, [...outcomes].join(','));
+    assert.equal(h.unexpected.length, 0, `${[...outcomes].join(',')} ${h.unexpected.map(String).join('; ')}`);
   });
 });
