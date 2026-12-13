@@ -55,9 +55,13 @@ variable in the right-hand column and prints names only, never values.
 
 The preflight fails closed. It fails when a variable is missing or still holds
 a template value (`<…>`, `replace-with`, `example.`, `.invalid`, `TODO`,
-`pending`), when any `SUPABASE_*` / `NEXT_PUBLIC_SUPABASE_*` name is present
-(even if empty), and for shape errors: non-https or localhost origin,
-`-pooler` host, a login role other than `gymplus_app`, no `sslmode=require`,
+`pending`), when any variable whose name contains `SUPABASE` in any case or
+with any prefix (`SUPABASE_*`, `NEXT_PUBLIC_SUPABASE_*`, `VITE_SUPABASE_*`, …;
+only `CUTOVER_SUPABASE_DATA` is exempt) is present, even if empty, and for
+shape errors: a non-https origin, or one on localhost, an IP address or a
+reserved name (`.localhost`, `.local`, `.test`, `.internal`, …), a
+`-pooler` host, a login role other than `gymplus_app`, any `sslmode` value
+other than `require`/`verify-ca`/`verify-full` (every duplicate is checked) or `ssl=false`,
 the shared Neon sender, a pass key under 32 characters, or a sign-in decision
 other than `email-only` (the other two need their own implementation PR first).
 It reads the environment only: no network, no database, no writes.
@@ -98,7 +102,7 @@ Run in order. Each step names the gate it requires and the rollback checkpoint
 | C2 | Record the production branch restore point (`neon branches get <PROD_NEON_BRANCH>` LSN + ISO time) and take a `pg_dump -Fc` (OPERATIONS §6) | G2 | Engineer | `<RESTORE_POINT>`, dump size and checksum | **RC1** |
 | C3 | Neon Auth on production: enable on the branch, custom SMTP, trusted domain `<APP_ORIGIN>`, localhost disabled, **email/password disabled**, Data API off (§7.1) | G0, G3 | Engineer | `neon neon-auth config email-password get` shows Enabled false; test code email received from `<SMTP_SENDER>` | **RC2** |
 | C4 | Child branch of production → `NEON_SMOKE_APPLY=1 npm run neon:smoke` → review `neon diff` → apply `db/migrations/*.sql` to production as `neondb_owner` (OPERATIONS §3) → `npm run neon:smoke` on production says "ledger complete" | G4 | Engineer | Both smoke outputs, diff reviewed, §3 catalog queries | **RC3** |
-| C5 | Create `gymplus_app` with `db/ops/gymplus_app_role.sql`, set its password with `\password`, store the direct URL as `GYMPLUS_DATABASE_URL` (§7.2) | G4 | Engineer | Script self-check passed (no exception) | RC3 |
+| C5 | Check `show server_version_num` is ≥ 160000, then create `gymplus_app` as `neondb_owner` with `db/ops/gymplus_app_role.sql` (its precheck refuses PG < 16 or a runner without ADMIN on the request roles), set its password with `\password`, store the direct URL as `GYMPLUS_DATABASE_URL` (§7.2) | G4 | Engineer | Script self-check passed (no exception) | RC3 |
 | C6 | Outbox drain verified (§7.3), then Supabase data decision executed (§7.4) | G5 | Gym manager, engineer | Drain log complete; discard noted or id map reviewed | RC3 |
 | C7 | Remove every `SUPABASE_*` from the deploy environment, then set the Neon values (§7.6); run `npm run neon:cutover-preflight` against the live environment | G6 | Engineer | Preflight all `ok` | **RC4** |
 | C8 | Deploy the release commit, then switch DNS for `<APP_ORIGIN>` | G6 | Engineer, DNS admin | Deploy id, `/config.json` shows the Neon Auth URL | **RC5** |
@@ -112,7 +116,7 @@ Run in order. Each step names the gate it requires and the rollback checkpoint
 | **G1** Inputs | `npm run neon:cutover-preflight` exits 0 on the staged environment | Preflight output | Stop. Fix inputs |
 | **G2** Backup | Restore drill passed (P6); RPO/RTO accepted; erasure ledger present and backed up | M-BACKUP evidence | Stop |
 | **G3** Owner approval | Owner approves a dated `<CUTOVER_WINDOW>` after G0–G2, with performers named | Written approval in the ticket | Stop |
-| **G4** Database | Child-branch smoke and production smoke both say "ledger complete"; §3 catalog queries match; role self-check passed | Smoke outputs | Restore to **RC1**: `neon branches restore <PROD_NEON_BRANCH> ^self@<RESTORE_POINT>` (keeps a backup branch); old build keeps serving |
+| **G4** Database | Child-branch smoke and production smoke both say "ledger complete"; §3 catalog queries match; role self-check passed | Smoke outputs | Restore to **RC1**: `neon branches restore <PROD_NEON_BRANCH> ^self@<RESTORE_POINT> --preserve-under-name <PROD_NEON_BRANCH>_pre_rollback_<YYYYMMDD>` (the flag is mandatory for `^self` and keeps the pre-rollback state as that backup branch); old build keeps serving |
 | **G5** Identity and outbox | Outbox drain log complete (§7.3); Supabase data discarded by decision or migrated with a reviewed id map whose fingerprint checks pass | Drain log, id-map review | Do not switch DNS. Old build keeps serving; undo a migration by restoring to **RC3** |
 | **G6** Switch | No `SUPABASE_*` left; preflight `ok` on live env; deploy healthy; `/config.json` correct | Preflight output, deploy id | **RC4/RC5**: point DNS back at the old deployment. The old build still has its own environment, so do not delete it until G8 |
 | **G7** Auth on real phones | M-NEON-AUTH steps pass on the pilot's Android and iOS phones (email code, reload, > 15 min refresh, sign-out) | M-NEON-AUTH row | **RC5** rollback if sign-in fails for members; fallback design is the same-origin `/api/auth/*` proxy (ADR 0006 §4), a separate PR |
@@ -163,9 +167,19 @@ current database, then self-checks: the script raises an error, and the
 transaction rolls back, if the role has SUPERUSER, CREATEROLE, CREATEDB,
 BYPASSRLS or REPLICATION, or any other membership. It refuses to run if the
 role already exists. `tests/db/gymplus-app-role.test.ts` runs it in a
-rolled-back transaction. Keep `neondb_owner` for migrations only. Note:
-`service_role` bypasses RLS by design (ops and server paths). The app gets it
-only through an explicit `set local role service_role`, as before.
+rolled-back transaction. Keep `neondb_owner` for migrations only.
+
+"Least privilege" means **no privileges of its own**, not "cannot bypass RLS".
+`service_role` has BYPASSRLS by design (ops and server service paths), and
+`gymplus_app` can `set role service_role`. Anyone holding the
+`GYMPLUS_DATABASE_URL` password can therefore read across tenants. Guard it
+like the owner password: server-only, never logged, rotated by the owner. The
+self-check also refuses if `anon` or `authenticated` has BYPASSRLS. The script
+needs PostgreSQL ≥ 16 (`WITH INHERIT FALSE, SET TRUE`) and a runner with ADMIN
+on the three request roles: `neondb_owner` gets that by creating them in the
+baseline migration. A precheck refuses either gap before anything is created.
+CI runs it as a superuser, so P5 rehearses it as `neondb_owner` on a Neon dev
+child branch.
 
 ### 7.3 Outbox drain and verification
 
@@ -221,9 +235,11 @@ This runbook does not implement SMS.
 
 ### 7.6 `SUPABASE_*` detection and removal sequencing
 
-1. Detect: `npm run neon:cutover-preflight` lists every `SUPABASE_*` /
-   `NEXT_PUBLIC_SUPABASE_*` name present (names only). `npm start` also refuses
-   to boot while one is set (`src/server/env.ts`).
+1. Detect: `npm run neon:cutover-preflight` lists every variable name
+   containing `SUPABASE` (any case or prefix, even empty; names only).
+   `npm start` also refuses to boot while a `SUPABASE_*` or
+   `NEXT_PUBLIC_SUPABASE_*` variable is set to a non-empty value
+   (`src/server/env.ts`). The preflight is the stricter check, so run it.
 2. Remove them from the **new** deployment's environment in C7, before setting the Neon values,
    and re-run the preflight. Leave the old deployment's environment untouched until G8 (RC4).
 3. After G8 and the backup/erasure retention window (30 days, OPERATIONS §6):

@@ -42,8 +42,9 @@ export function cutoverPreflight(env: Readonly<Record<string, string | undefined
   const checks: PreflightCheck[] = [];
   const add = (ok: boolean, name: string, detail: string) => checks.push({ ok, name, detail });
 
-  // SUPABASE removal is sequenced before deploy (runbook §5.6): any leftover name, even empty, refuses.
-  const leftovers = Object.keys(env).filter((k) => /^(NEXT_PUBLIC_)?SUPABASE_/.test(k)).sort();
+  // SUPABASE removal is sequenced before deploy (runbook §7.6): any name containing it, in any case
+  // and with any prefix (NEXT_PUBLIC_, VITE_, ...), even empty, refuses. Stricter than the boot guard on purpose.
+  const leftovers = Object.keys(env).filter((k) => /supabase/i.test(k) && k !== 'CUTOVER_SUPABASE_DATA').sort();
   add(leftovers.length === 0, 'SUPABASE_*', leftovers.length ? `still set: ${leftovers.join(', ')} (remove from the deploy environment)` : 'none set');
 
   const present: Record<string, string> = {};
@@ -60,8 +61,10 @@ export function cutoverPreflight(env: Readonly<Record<string, string | undefined
   };
 
   const origin = url('APP_ORIGIN');
-  shape('APP_ORIGIN', !!origin && origin.protocol === 'https:' && origin.origin === present.APP_ORIGIN!.replace(/\/$/, '') && !/^(localhost|127\.|\[::1\])/.test(origin.hostname),
-    'public https origin', 'must be a bare https origin (no path), not localhost');
+  // Members reach it over the internet with a public TLS certificate: a DNS name, never an IP literal or reserved name.
+  const notPublic = (host: string) => /^\[|^\d+\.\d+\.\d+\.\d+$/.test(host) || /(^|\.)(localhost|local|test|internal|invalid|example|home\.arpa)$/.test(host);
+  shape('APP_ORIGIN', !!origin && origin.protocol === 'https:' && origin.origin === present.APP_ORIGIN!.replace(/\/$/, '') && !notPublic(origin.hostname),
+    'public https origin', 'must be a bare https origin (no path) on a public DNS name (no localhost, IP address or reserved name)');
 
   const auth = url('NEON_AUTH_BASE_URL');
   shape('NEON_AUTH_BASE_URL', !!auth && auth.protocol === 'https:' && /\.neon\.tech$/.test(auth.hostname) && /\/auth\/?$/.test(auth.pathname),
@@ -74,7 +77,10 @@ export function cutoverPreflight(env: Readonly<Record<string, string | undefined
     else {
       if (/-pooler\./.test(db.hostname)) problems.push('uses the -pooler host (LISTEN needs the direct endpoint)');
       if (decodeURIComponent(db.username) !== 'gymplus_app') problems.push('login role is not gymplus_app');
-      if (!['require', 'verify-ca', 'verify-full'].includes(db.searchParams.get('sslmode') ?? '')) problems.push('sslmode is not require/verify-*');
+      // Every occurrence counts: drivers differ on which duplicate wins (pg-connection-string takes the last).
+      const modes = db.searchParams.getAll('sslmode');
+      if (!modes.length || modes.some((m) => !['require', 'verify-ca', 'verify-full'].includes(m))) problems.push('sslmode is not require/verify-* (every occurrence)');
+      if (db.searchParams.getAll('ssl').some((v) => /^(0|false|no|off)$/i.test(v))) problems.push('ssl is turned off');
     }
     add(problems.length === 0, 'GYMPLUS_DATABASE_URL', problems.length ? problems.join('; ') : 'direct endpoint, gymplus_app, TLS required');
   }

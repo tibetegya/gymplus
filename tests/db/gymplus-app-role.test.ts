@@ -58,5 +58,23 @@ describe('gymplus_app runtime role', () => {
       await c.query('grant anon to gymplus_app with inherit true');
       await assert.rejects(c.query(selfCheck), /unexpected membership anon/);
     });
+    await inRolledBack(async (c) => {
+      await c.query(sql);
+      await c.query('revoke service_role from gymplus_app');
+      await assert.rejects(c.query(selfCheck), /missing SET grant on service_role/);
+    });
+    await inRolledBack(async (c) => {
+      await c.query(sql);
+      await c.query('alter role authenticated bypassrls');
+      await assert.rejects(c.query(selfCheck), /request role authenticated has BYPASSRLS/);
+    });
+  });
+
+  test('its precheck refuses a runner without ADMIN on the request roles and creates nothing', async () => {
+    await inRolledBack(async (c) => {
+      await c.query('create role cutover_fixture_runner createrole');
+      await c.query('set local role cutover_fixture_runner');
+      await assert.rejects(c.query(sql), /run as a role with ADMIN on anon/);
+    });
   });
 });

@@ -13,11 +13,11 @@ const SECRET = 'fixture-password-not-real-0003';
 const READY: Record<string, string> = {
   CUTOVER_NEON_PROJECT_ID: 'fixture-project-123',
   CUTOVER_NEON_BRANCH: 'main',
-  APP_ORIGIN: 'https://pilot.gymplus.test',
+  APP_ORIGIN: 'https://pilot.gymplus-fixture.ug',
   NEON_AUTH_BASE_URL: 'https://ep-fixture.neonauth.c-2.eu-central-1.aws.neon.tech/neondb/auth',
   GYMPLUS_DATABASE_URL: `postgresql://gymplus_app:${SECRET}@ep-fixture.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=require`,
   CUTOVER_SMTP_PROVIDER: 'fixture-smtp',
-  CUTOVER_SMTP_SENDER: 'auth@mail.gymplus.test',
+  CUTOVER_SMTP_SENDER: 'auth@mail.gymplus-fixture.ug',
   CUTOVER_SIGNIN_DECISION: 'email-only',
   CUTOVER_SUPABASE_DATA: 'discard',
   CUTOVER_PILOT_PERFORMERS: 'engineer-a,manager-b',
@@ -42,7 +42,7 @@ describe('neon cutover preflight', () => {
   });
 
   test('refuses any SUPABASE_* name, even when empty, and never prints its value', () => {
-    for (const name of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'NEXT_PUBLIC_SUPABASE_ANON_KEY']) {
+    for (const name of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'VITE_SUPABASE_URL', 'supabase_url', 'Old_Supabase_Key', 'cutover_supabase_data']) {
       for (const value of ['legacy-value-xyz', '']) {
         assert.deepEqual(failing({ ...READY, [name]: value }), ['SUPABASE_*']);
         assert.ok(!rendered({ ...READY, [name]: 'legacy-value-xyz' }).includes('legacy-value-xyz'));
@@ -68,17 +68,30 @@ describe('neon cutover preflight', () => {
       db(`postgresql://gymplus_app:${SECRET}@ep-fixture-pooler.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=require`),
       db(`postgresql://neondb_owner:${SECRET}@ep-fixture.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=require`),
       db(`postgresql://gymplus_app:${SECRET}@ep-fixture.c-2.eu-central-1.aws.neon.tech/neondb`),
+      // pg-connection-string takes the last duplicate, so a leading require must not hide a later disable
+      db(`postgresql://gymplus_app:${SECRET}@ep-fixture.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=require&sslmode=disable`),
+      db(`postgresql://gymplus_app:${SECRET}@ep-fixture.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=disable&sslmode=require`),
+      db(`postgresql://gymplus_app:${SECRET}@ep-fixture.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=require&ssl=false`),
       db('not a url'),
     ]) {
       assert.deepEqual(failing(env), ['GYMPLUS_DATABASE_URL']);
       assert.ok(!rendered(env).includes(SECRET));
     }
     for (const [name, value] of [
-      ['APP_ORIGIN', 'http://pilot.gymplus.test'],
+      ['APP_ORIGIN', 'http://pilot.gymplus-fixture.ug'],
       ['APP_ORIGIN', 'https://localhost:8080'],
-      ['APP_ORIGIN', 'https://pilot.gymplus.test/app'],
+      ['APP_ORIGIN', 'https://app.localhost'],
+      ['APP_ORIGIN', 'https://0.0.0.0'],
+      ['APP_ORIGIN', 'https://10.0.0.5'],
+      ['APP_ORIGIN', 'https://192.168.1.20'],
+      ['APP_ORIGIN', 'https://[::1]'],
+      ['APP_ORIGIN', 'https://[fd00::1]'],
+      ['APP_ORIGIN', 'https://pilot.gymplus.test'],
+      ['APP_ORIGIN', 'https://gym.local'],
+      ['APP_ORIGIN', 'https://app.internal'],
+      ['APP_ORIGIN', 'https://pilot.gymplus-fixture.ug/app'],
       ['NEON_AUTH_BASE_URL', 'http://ep-fixture.neonauth.c-2.eu-central-1.aws.neon.tech/neondb/auth'],
-      ['NEON_AUTH_BASE_URL', 'https://auth.gymplus.test/neondb/auth'],
+      ['NEON_AUTH_BASE_URL', 'https://auth.gymplus-fixture.ug/neondb/auth'],
       ['CUTOVER_SMTP_SENDER', 'auth@mail.myneon.app'],
       ['CUTOVER_SMTP_SENDER', 'not-an-address'],
       ['CUTOVER_SIGNIN_DECISION', 'sms'],
@@ -139,6 +152,18 @@ describe('neon cutover preparation runbook', () => {
       assert.equal(row!.split('|').slice(1, -1).filter((c) => c.trim()).length, 6, `C${n} incomplete`);
     }
     for (const rc of ['RC1', 'RC2', 'RC3', 'RC4', 'RC5']) assert.match(doc, new RegExp(`\\*\\*${rc}\\*\\*:`));
+  });
+
+  test('every documented Neon restore to ^self preserves the pre-rollback branch (--preserve-under-name is mandatory)', () => {
+    let restores = 0;
+    for (const file of ['docs/runbooks/NEON_CUTOVER_PREP.md', 'docs/adr/0006-supabase-to-neon-migration.md', 'docs/runbooks/OPERATIONS.md']) {
+      const text = readFileSync(join(root, file), 'utf8');
+      for (const [command] of text.matchAll(/neon branches restore [^`]*\^self[^`]*/g)) {
+        restores += 1;
+        assert.match(command, /--preserve-under-name \S+/, `${file}: ${command}`);
+      }
+    }
+    assert.ok(restores >= 2, 'the runbook and ADR rollback commands are checked');
   });
 
   test('cites only M-* checks that exist in the release gate and does not add new ones', () => {

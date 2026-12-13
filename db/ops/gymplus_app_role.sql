@@ -13,6 +13,28 @@
 --
 -- Fails (and creates nothing) if gymplus_app already exists: re-check the
 -- existing role with the final block's query instead of re-granting it.
+--
+-- "Least privilege" here means no privileges of its own, NOT "cannot bypass
+-- RLS": SET on service_role (BYPASSRLS, platform baseline) lets this login
+-- bypass RLS by `set role service_role`, by design, because the server's
+-- service paths need it (src/server/db-context.ts). Guard the password like
+-- neondb_owner's. Needs PostgreSQL >= 16 (WITH INHERIT/SET grant options) and
+-- a runner holding ADMIN on the three request roles (neondb_owner gets it by
+-- creating them in the baseline migration); the precheck below says which is missing.
+do $$
+declare
+  r text;
+begin
+  if current_setting('server_version_num')::int < 160000 then
+    raise exception 'gymplus_app_role.sql needs PostgreSQL 16 or later (server_version_num %)', current_setting('server_version_num');
+  end if;
+  foreach r in array array['anon', 'authenticated', 'service_role'] loop
+    if not pg_has_role(current_user, r, 'MEMBER WITH ADMIN OPTION') then
+      raise exception 'run as a role with ADMIN on % (neondb_owner after the baseline migration), not %', r, current_user;
+    end if;
+  end loop;
+end $$;
+
 create role gymplus_app login;
 
 -- SET only, no INHERIT: the role itself holds no table privileges and must
@@ -23,8 +45,9 @@ do $$ begin
   execute format('grant connect on database %I to gymplus_app', current_database());
 end $$;
 
--- Self-check: no superuser, CREATEROLE, CREATEDB or BYPASSRLS of its own, and
--- member of exactly the three request roles (SET true, INHERIT false, no ADMIN).
+-- Self-check: no superuser, CREATEROLE, CREATEDB or BYPASSRLS of its own,
+-- member of exactly the three request roles (SET true, INHERIT false, no ADMIN),
+-- and only service_role among them may bypass RLS.
 do $$
 declare
   bad text;
@@ -37,6 +60,9 @@ begin
       from pg_auth_members m join pg_roles r on r.oid = m.roleid
      where m.member = 'gymplus_app'::regrole
        and not (r.rolname in ('anon', 'authenticated', 'service_role') and m.set_option and not m.inherit_option and not m.admin_option)
+    union all
+    select 'request role ' || rolname || ' has BYPASSRLS'
+      from pg_roles where rolname in ('anon', 'authenticated') and rolbypassrls
     union all
     select 'missing SET grant on ' || want
       from unnest(array['anon', 'authenticated', 'service_role']) want
