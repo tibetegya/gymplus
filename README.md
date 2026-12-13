@@ -29,15 +29,19 @@ reconciliation.
   [docs/adr/0005-w5-pilot-hardening.md](docs/adr/0005-w5-pilot-hardening.md)
 - **Release gate** (every Phase 1 acceptance criterion → tests + manual checks):
   [docs/release/PHASE1_RELEASE_GATE.md](docs/release/PHASE1_RELEASE_GATE.md).
-  **Pilot go-live: BLOCKED** until the PWA shell and entrypoint exist and every manual check is signed off
+  **Pilot go-live: BLOCKED** until every manual check (M-*) is executed and signed off on the real Supabase project
 - Runbooks: [receptionist pilot](docs/runbooks/RECEPTIONIST_PILOT_RUNBOOK.md),
   [operations](docs/runbooks/OPERATIONS.md) (setup, configuration, observability, backup/restore,
   retention and erasure, support, incidents, openGym/AGPL/media release checklist)
 
-> **No UI and no HTTP start script yet.** The APIs are framework-agnostic handlers exercised by
-> the tests; nothing in this repository serves them to a browser, so a browser pilot is not
-> runnable from `main`. The W3 PWA shell (IndexedDB outbox, flush triggers) and an entrypoint are
-> tracked post-pilot items (see the operations runbook, section 11).
+> **Phase 1 PWA shell and HTTP entrypoint.** `npm start` serves every API, the reception SSE
+> stream and a thin, build-free PWA (member app + reception tablet screens, `src/web/`): Supabase
+> one-time-code sign-in, QR/directory join, gym theming, device registration and approval, live
+> pass, offline workout logging (IndexedDB outbox flushed on `online`, app start, a timer and
+> sign-in; service-worker shell), QR check-in, the live reception feed, staff device recovery and
+> the join QR. It has **not** been run against the real Supabase project yet: all M-* checks in the
+> release gate are pending. Run it locally with `npm run dev`; deploy it per
+> [OPERATIONS.md §12](docs/runbooks/OPERATIONS.md#12-running-the-app-pwa-and-http-entrypoint).
 
 ## Layout
 
@@ -48,6 +52,8 @@ supabase/tests/        plain-Postgres shim for Supabase roles/auth (tests only)
 src/domain/            client-safe contracts (states, redaction, media inventory)
 src/domain/leads/      P1: Places allow-list, normalization, Uganda phones, scoring, review states
 src/server/            server-only code (secrets, caller context, tenant scope, audit)
+src/server/http.ts, main.ts   HTTP entrypoint: APIs + SSE + PWA files; `npm start`
+src/web/               PWA shell (member app + reception tablet), served type-stripped, no build step
 src/server/onboarding/ W2 API: auth handoff, join tokens, directory, home, devices
 src/domain/workouts.ts, workout-outbox.ts, exercise-*.ts   W3 client-safe contracts + offline outbox
 src/server/workouts/   W3 API: openGym catalogue adapter, workout sync/reconciliation
@@ -60,6 +66,7 @@ docs/runbooks/, docs/release/   W5 runbooks and the Phase 1 release gate
 tests/db/              RLS / tenancy / state / audit tests against PostgreSQL 16
 tests/api/             W2/W3 API flows against a per-file clone of the fixture database
 tests/unit/            pure unit tests and repository boundary checks
+tests/browser/         headless-Chrome smoke of the PWA against the real HTTP app (skipped without Chrome)
 ```
 
 ## Commands
@@ -70,6 +77,9 @@ Requires Node ≥ 22.18 and either Docker or a PostgreSQL ≥ 15 server.
 npm ci
 npm run lint     # eslint + tsc --noEmit
 npm test         # fresh DB (docker postgres:16-alpine, or $DATABASE_URL) + all tests
+                 # (browser smoke needs Chrome/Chromium: CHROME_PATH or google-chrome/chromium on PATH)
+npm run dev      # LOCAL ONLY: rehearsal DB + the app on http://127.0.0.1:8080, prints sign-in links
+npm start        # production entrypoint; env in docs/runbooks/OPERATIONS.md §2 and §12
 npm run db:reset # apply shim + migrations + seed only, print the connection URL
 npm run db:reset -- --rehearsal   # ...plus the W5 rehearsal gyms
 npm run db:verify                 # migration ordering + pg_dump/pg_restore round trip (also in CI)

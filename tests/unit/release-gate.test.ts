@@ -38,13 +38,23 @@ test('every cited test file exists and every quoted test title appears in it', (
   assert.ok(cited >= 60, `only ${cited} test titles cited`);
 });
 
-test('the gate states that main has no UI or HTTP entrypoint, and package.json agrees', () => {
-  const scripts = Object.keys(JSON.parse(read('package.json')).scripts as Record<string, string>);
-  assert.ok(!scripts.some((s) => /^(start|dev|serve|preview)$/.test(s)),
-    'an HTTP entrypoint was added: update PHASE1_RELEASE_GATE.md, OPERATIONS.md and the receptionist runbook before removing this guard');
-  const flat = (doc: string) => doc.replace(/[*>]/g, '').replace(/\s+/g, ' ');
-  for (const doc of [gate, ops]) assert.match(flat(doc), /no UI and no HTTP start script/);
-  assert.match(flat(reception), /not built yet/);
+test('the PWA shell and HTTP entrypoint exist, the docs say how to run them, and say they are not yet proven on real Supabase', () => {
+  const scripts = JSON.parse(read('package.json')).scripts as Record<string, string>;
+  assert.equal(scripts.start, 'node src/server/main.ts');
+  assert.equal(scripts.dev, 'node scripts/dev.ts');
+  for (const file of ['src/server/main.ts', 'src/server/http.ts', 'src/web/index.html', 'src/web/app.ts', 'src/web/sync.ts', 'src/web/sw.ts']) {
+    assert.ok(existsSync(join(root, file)), file);
+  }
+  const flat = (doc: string) => doc.replace(/[*>`]/g, '').replace(/\s+/g, ' ');
+  for (const doc of [gate, ops, reception, read('README.md')]) {
+    assert.doesNotMatch(flat(doc), /no UI and no HTTP start script|not built yet|needs PWA/, 'stale "no PWA" wording');
+  }
+  assert.match(ops, /## 12\. Running the app \(PWA and HTTP entrypoint\)/);
+  for (const step of ['npm run dev', 'npm start', 'GYMPLUS_DATABASE_URL', 'SUPABASE_ANON_KEY', 'APP_ORIGIN', 'TRUSTED_PROXY_HOPS', 'METRICS_PORT']) {
+    assert.ok(ops.includes(step), `OPERATIONS §12 lacks ${step}`);
+  }
+  assert.match(flat(gate), /not yet run against real Supabase/);
+  assert.match(flat(reception), /not yet been run on the real pilot system/);
 });
 
 test('the gate opens with an explicit "Pilot go-live: BLOCKED" headline while any manual check is unsigned', () => {

@@ -34,6 +34,8 @@ jobs:
       - run: npm test
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          # The runner image ships google-chrome: the PWA browser smoke must run, not skip.
+          REQUIRE_BROWSER_SMOKE: '1'
       - run: npm run db:verify
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres

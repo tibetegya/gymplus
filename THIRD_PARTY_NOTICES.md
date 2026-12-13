@@ -25,3 +25,10 @@ show approved inventory media or a Gymplus-owned placeholder. See
 Runtime: `pg` (MIT). Development: TypeScript (Apache-2.0), ESLint and
 typescript-eslint (MIT), fake-indexeddb (Apache-2.0, tests only). Full licence texts ship with each package under
 `node_modules/`.
+
+## qrcode-generator (MIT) — npm dependency, served to browsers unmodified
+
+The reception tablet and the join-QR screen draw QR codes with
+**qrcode-generator** 2.0.4 — Copyright (c) 2009 Kazuhiko Arase — MIT licence.
+https://github.com/kazuhikoarase/qrcode-generator. Served as
+`/vendor/qrcode.mjs` from `node_modules`; credited on the app's About screen.

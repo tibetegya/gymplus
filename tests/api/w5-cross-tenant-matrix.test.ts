@@ -106,8 +106,10 @@ function declaredRoutes(): string[] {
   return [...routes].sort();
 }
 
-// Generic node:http plumbing that serves no route of its own.
-const NODE_HTTP_ADAPTERS = ['observability.ts', 'onboarding/node-http.ts', 'access/feed.ts'];
+// Generic node:http plumbing that serves no route of its own. http.ts (the
+// entrypoint) only hands /api/* to the APIs above and serves static PWA files;
+// tests/api/http-entrypoint.test.ts covers what it serves.
+const NODE_HTTP_ADAPTERS = ['observability.ts', 'onboarding/node-http.ts', 'access/feed.ts', 'http.ts'];
 
 // Markers that must never appear in a response to someone outside gym A.
 const GYM_A_MARKERS = [GYM_A, 'Kira Iron House', '#10B981', 'Wipe equipment after use', 'Fixture Member A', 'Fixture Owner A', 'fixture.invalid', '+2567', DEV.memberA];
