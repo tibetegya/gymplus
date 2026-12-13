@@ -11,6 +11,7 @@ import { RECEPTION_EVENT_KEYS, type CheckInResult, type LivePass, type Reception
 import { createReceptionFeed, type ReceptionFeed } from '../../src/server/access/feed.ts';
 import { GYM_A, U } from '../helpers/db.ts';
 import { accessHarness, DESK_A, DESK_B, idemKey } from '../helpers/access.ts';
+import { followReceptionStream } from '../../src/web/reception-stream.ts';
 import { freshDatabase, mintJwt, newDeviceSecret, SLUG_A, SLUG_B, UUID_RE } from '../helpers/onboarding.ts';
 
 const pool = await freshDatabase();
@@ -159,6 +160,61 @@ describe('W4 access flows', () => {
     for (let i = 0; i < 40 && !revoked; i++) await new Promise((r) => setTimeout(r, 50));
     unsubscribe();
     assert.deepEqual([revoked, got], [true, []]);
+  });
+
+  test('desk client: token expiry mid-stream (event revoked) reconnects with a fresh token; only a 401/403 on reconnect stops the feed', async () => {
+    const server = createServer(h.access.streamHandler(feed, { reauthorizeMs: 200 }));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/api/reception/stream?desk_ref=${DESK_A}`;
+    const until = async (cond: () => boolean) => {
+      for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(cond());
+    };
+    try {
+      // 1. Token valid at connect (inside the verifier's 30 s skew) but expired by the first re-check.
+      const tokens = [mintJwt(U.staffA, { exp: Math.floor(Date.now() / 1000) - 29 }), mintJwt(U.staffA)];
+      const sent: string[] = [];
+      const statuses: string[] = [];
+      const events: string[] = [];
+      const abort = new AbortController();
+      const run = followReceptionStream({
+        url, signal: abort.signal,
+        headers: async () => {
+          const token = tokens[Math.min(sent.length, 1)]!;
+          sent.push(token);
+          return { authorization: `Bearer ${token}`, 'x-gymplus-gym': SLUG_A, 'x-gymplus-device': staffA };
+        },
+        onEvent: (event, data) => events.push(`${event}:${data}`),
+        onStatus: (s) => statuses.push(s),
+      });
+      await until(() => sent.length >= 2 && statuses.at(-1) === 'live');
+      assert.deepEqual(statuses.slice(0, 3), ['live', 'reconnecting', 'live']);
+      assert.deepEqual(sent.slice(0, 2), tokens, 'reconnected with the refreshed token');
+      assert.ok(events.some((e) => e.startsWith('revoked:')), 'the server did end the first stream with revoked');
+
+      // Still live after the reconnect: a check-in arrives.
+      const m = await member(SLUG_A, U.ownerA);
+      assert.equal((await checkIn(m.userId, m.device, await challenge(U.staffA, staffA, SLUG_A, DESK_A))).status, 200);
+      await until(() => events.some((e) => e.startsWith('access:')));
+      abort.abort();
+      assert.equal(await run, 'aborted');
+
+      // 2. Genuinely unauthorised: the device is revoked, the stream ends with revoked, and the reconnect's 403 stops the client.
+      const device = await h.trustedDevice(U.adminA, SLUG_A);
+      const revokedRun = followReceptionStream({
+        url, signal: new AbortController().signal,
+        headers: async () => ({ authorization: `Bearer ${mintJwt(U.adminA)}`, 'x-gymplus-gym': SLUG_A, 'x-gymplus-device': device }),
+        onEvent: () => {},
+        onStatus: () => {},
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      await pool.query(`update public.device_registrations set status = 'revoked' where membership_id = (select id from public.gym_memberships where user_id = $1 and gym_id = $2) and status = 'trusted'`, [U.adminA, GYM_A]);
+      assert.equal(await revokedRun, 'unauthorized');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   describe('live pass and check-in share one date rule (the database\'s current_date)', () => {

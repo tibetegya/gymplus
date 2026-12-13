@@ -7,12 +7,12 @@
 // A classic worker script: no import/export.
 const PRECACHE = [
   '/', '/app.css', '/manifest.webmanifest', '/config.json', '/vendor/qrcode.mjs',
-  '/app/web/app.ts', '/app/web/auth.ts', '/app/web/sync.ts',
+  '/app/web/app.ts', '/app/web/auth.ts', '/app/web/reception-stream.ts', '/app/web/sync.ts',
   '/app/domain/access.ts', '/app/domain/exercise-catalog.ts', '/app/domain/idb-outbox-store.ts',
   '/app/domain/onboarding.ts', '/app/domain/workout-outbox.ts', '/app/domain/workouts.ts',
 ];
 
-const CACHE = 'gymplus-shell-v1';
+const CACHE = 'gymplus-shell-v2';
 const SHELL_ROUTES = ['/join', '/check-in', '/reception', '/about'];
 
 interface SwExtendableEvent extends Event { waitUntil(p: Promise<unknown>): void }

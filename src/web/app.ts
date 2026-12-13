@@ -7,6 +7,7 @@
 // DOM is built with createElement/textContent only: server data is never
 // parsed as HTML.
 import { AuthClient, sessionFromFragment, type Session } from './auth.ts';
+import { followReceptionStream } from './reception-stream.ts';
 import { openUserOutbox, outboxUserKey, startOutboxSync, type OutboxSync } from './sync.ts';
 import { createFetchTransport, entryView, type OutboxEntry, type WorkoutOutbox } from '../domain/workout-outbox.ts';
 import { DEVICE_DENIAL_COPY, JOIN_TOKEN_PATTERN, normalizePairingCode, type DeviceTrustState, type GymTheme } from '../domain/onboarding.ts';
@@ -676,68 +677,18 @@ async function drawReception(view: HTMLElement): Promise<void> {
     if (res.status === 200) for (const e of [...res.body.events].reverse()) show(e, false);
   };
   const abort = new AbortController();
-  let retryMs = 1000;
-  const stream = async (): Promise<void> => {
-    while (!abort.signal.aborted) {
-      try {
-        await catchUp();
-        const token = await auth.getAccessToken();
-        const res = await fetch(`/api/reception/stream?desk_ref=${deskRef}`, {
-          headers: { authorization: `Bearer ${token ?? ''}`, 'x-gymplus-gym': g.gym.slug, 'x-gymplus-device': deviceSecret() ?? '' },
-          signal: abort.signal,
-        });
-        if (res.status === 401 || res.status === 403) {
-          status.replaceChildren(notice('This tablet is no longer authorised. Sign in again or re-approve the device.', 'error'));
-          return;
-        }
-        if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
-        status.textContent = 'Live';
-        retryMs = 1000;
-        const ended = await readSse(res.body, (event, data) => {
-          if (event === 'access') show(JSON.parse(data) as ReceptionEvent, true);
-        });
-        if (ended === 'revoked') {
-          status.replaceChildren(notice('This tablet is no longer authorised. Sign in again or re-approve the device.', 'error'));
-          return;
-        }
-      } catch {
-        if (abort.signal.aborted) return;
-        status.textContent = 'Reconnecting…';
-      }
-      await new Promise((r) => setTimeout(r, retryMs));
-      retryMs = Math.min(retryMs * 2, 30_000);
-    }
-  };
+  void followReceptionStream({
+    url: `/api/reception/stream?desk_ref=${deskRef}`,
+    headers: async () => ({ authorization: `Bearer ${(await auth.getAccessToken()) ?? ''}`, 'x-gymplus-gym': g.gym.slug, 'x-gymplus-device': deviceSecret() ?? '' }),
+    beforeConnect: catchUp,
+    onEvent: (event, data) => { if (event === 'access') show(JSON.parse(data) as ReceptionEvent, true); },
+    onStatus: (s) => { status.textContent = s === 'live' ? 'Live' : 'Reconnecting…'; },
+    signal: abort.signal,
+  }).then((outcome) => {
+    if (outcome === 'unauthorized') status.replaceChildren(notice('This tablet is no longer authorised. Sign in again or re-approve the device.', 'error'));
+  });
   cleanups.push(() => { abort.abort(); clearTimeout(rotate); });
-  void stream();
   await issue();
-}
-
-/** Minimal Server-Sent Events reader over fetch (EventSource cannot send the auth headers). */
-async function readSse(body: ReadableStream<Uint8Array>, onEvent: (event: string, data: string) => void): Promise<string | null> {
-  const reader = body.pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>).getReader();
-  let buffer = '';
-  let last: string | null = null;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return last;
-    buffer += value;
-    let cut: number;
-    while ((cut = buffer.indexOf('\n\n')) >= 0) {
-      const block = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      let event = 'message';
-      const data: string[] = [];
-      for (const line of block.split('\n')) {
-        if (line.startsWith('event: ')) event = line.slice(7);
-        else if (line.startsWith('data: ')) data.push(line.slice(6));
-      }
-      if (data.length) {
-        last = event;
-        onEvent(event, data.join('\n'));
-      }
-    }
-  }
 }
 
 function createDeskForm(view: HTMLElement): HTMLElement {
