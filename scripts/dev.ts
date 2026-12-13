@@ -37,7 +37,7 @@ const IDENTITIES: [string, string][] = [
 function mint(sub: string): string {
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const input = `${enc({ alg: 'EdDSA', kid: 'dev' })}.${enc({
-    iss: ISSUER, aud: ISSUER, sub, role: 'authenticated', banned: false, exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    iss: ISSUER, aud: ISSUER, sub, role: 'authenticated', emailVerified: true, banned: false, exp: Math.floor(Date.now() / 1000) + 12 * 3600,
   })}`;
   return `${input}.${sign(null, Buffer.from(input), KEY.privateKey).toString('base64url')}`;
 }

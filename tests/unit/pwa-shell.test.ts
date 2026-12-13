@@ -143,7 +143,11 @@ test('auth: email one-time code goes to Neon Auth with its own cookie (credentia
     return new Response('{}', { status: 200 });
   }) as typeof fetch;
   const store = memoryStorage();
+  // A phone that still holds a Supabase-era session (access + refresh token).
+  store.setItem('gymplus.session.v1', JSON.stringify({ accessToken: jwt(USER), refreshToken: 'supabase-refresh', expiresAt: 9e15, userId: USER }));
   const auth = new AuthClient({ authUrl: 'https://ep-x.neonauth.invalid/neondb/auth/' }, store, { fetch: fetchStub, now: () => 0 });
+  assert.equal(auth.session, null, 'a Supabase-era session is never used');
+  assert.equal(store.getItem('gymplus.session.v1'), null, 'and is deleted, refresh token included');
   await assert.rejects(auth.sendCode('+256700000001'), /phone is not available/);
   await auth.sendCode('a@b.co');
   await auth.verifyCode('a@b.co', ' 123456 ');
@@ -156,7 +160,6 @@ test('auth: email one-time code goes to Neon Auth with its own cookie (credentia
   assert.ok(calls.every((c) => !c.headers.has('authorization') && !c.headers.has('apikey')), 'no keys are sent to Neon Auth');
   assert.deepEqual(auth.session, { accessToken: token, expiresAt: exp * 1000, userId: USER });
   assert.equal(new AuthClient({ authUrl: 'x' }, store).session?.userId, USER, 'session restored after reload');
-  assert.equal(store.getItem('gymplus.session.v1'), null, 'pre-Neon (Supabase) sessions are never read: everyone re-authenticates');
   await assert.rejects(auth.sendCode('0700'), /email address/);
   auth.signOut();
   assert.equal(auth.session, null);

@@ -211,3 +211,8 @@ begin
   end loop;
 end
 $$;
+
+-- Neon Auth stand-in rows (db/tests/test_shim.sql) for every fixture identity: verified
+-- email, no password, as an email-code sign-up would leave them (ADR 0006 §3).
+insert into neon_auth."user" (id, email, "emailVerified")
+select id, email, true from auth.users on conflict (id) do nothing;

@@ -86,7 +86,11 @@ Deployment contracts that the code cannot enforce for you:
   configured (the shared `auth@mail.myneon.app` sender is for development);
   the production origin added with `neon neon-auth domain add https://<origin>`;
   localhost disabled with `neon neon-auth domain allow-localhost disable`;
-  email OTP enabled; Data API left **disabled**.
+  email OTP enabled; **email/password sign-in disabled**
+  (`neon neon-auth config email-password update --enabled false --branch <branch>`;
+  required: a password account on an address its owner never proved is a
+  pre-hijacking risk, and `register_identity` refuses such users anyway, ADR 0006 §3);
+  Data API left **disabled**.
 
 ## 3. Deploying the database
 
@@ -95,9 +99,12 @@ Deployment contracts that the code cannot enforce for you:
 2. Back up production first (§6) and keep the dump until the release is
    accepted.
 3. Enable Neon Auth on the target branch first (`neon neon-auth enable --branch
-   <branch>` or `neon deploy`): `20261216000000_neon_identity.sql` stops with an
-   error if `neon_auth."user"` is missing. Then create a child branch of the
-   target, apply there, run `npm run neon:smoke` and `neon diff`, and only then
+   <branch>` or `neon deploy`): the first migration,
+   `20261210000000_platform_baseline.sql`, stops before creating anything if
+   `neon_auth."user"` is missing. Then create a child branch of the target and
+   run `NEON_SMOKE_DATABASE_URL=… NEON_SMOKE_APPLY=1 npm run neon:smoke` there
+   (it applies the migrations only to an empty schema, refuses a partially applied
+   one and names the missing migrations), review `neon diff`, and only then
    apply `db/migrations/*.sql` **in filename order** to the target as
    `neondb_owner` (it creates the request roles, so it needs CREATEROLE and
    BYPASSRLS): `for f in db/migrations/*.sql; do psql "$URL" -v ON_ERROR_STOP=1 -1 -f "$f"; done`
@@ -105,7 +112,13 @@ Deployment contracts that the code cannot enforce for you:
    are forward only. A migration that drops or truncates is rejected by
    `scripts/lib/migrations.ts`; such a change needs its own reviewed plan.
    To invite or seed a person who has signed in to Neon Auth but has not
-   joined yet, register them first: `select private.register_identity('<uuid>')`.
+   joined yet, register them first: `select private.register_identity('<uuid>')`
+   (false = unknown, banned, unverified or password account: do not invite).
+   Do not create members with `neon neon-auth user create`: that makes an
+   unverified user with a password account, which is refused until the person
+   signs in by email code themselves.
+   After the apply, run `npm run neon:smoke` (without `NEON_SMOKE_APPLY`)
+   against the target: it must say "ledger complete".
 4. **Never** apply `db/tests/test_shim.sql` (test stand-in for
    Neon Auth and permissive grants), `db/seed/*.sql` (test fixture) or
    `db/pilot/rehearsal_seed.sql` (published fake identities and device

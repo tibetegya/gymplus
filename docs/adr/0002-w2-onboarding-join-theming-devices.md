@@ -2,6 +2,7 @@
 
 - Status: accepted (W2, issue #5)
 - Date: 2026-12-11
+- Auth platform superseded by [ADR 0006](0006-supabase-to-neon-migration.md) (Neon Auth, EdDSA tokens); the join, tenancy and device design stands.
 - Builds on: [ADR 0001](0001-w1-foundation-stack-and-tenancy.md) (W1 migration, RLS and policies unchanged)
 
 ## Context

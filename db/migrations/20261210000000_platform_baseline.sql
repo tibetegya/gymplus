@@ -14,9 +14,23 @@
 --     are registered from Neon Auth by private.register_identity()
 --     (20261216000000_neon_identity.sql); app tables keep their foreign keys here.
 --
+-- Prerequisite: Managed Neon Auth must be enabled on the branch FIRST. This
+-- check runs before anything else in the first migration, so a branch without
+-- Neon Auth gets no Gymplus object at all (never a half-applied schema); the
+-- last migration (20261216000000_neon_identity.sql) reads neon_auth."user".
+-- Tests provide a stand-in in db/tests/test_shim.sql.
+--
 -- Idempotent: a branch created from an already-migrated parent keeps its roles.
 -- No default privileges are granted: every table/function grant is explicit in
 -- the migration that creates it.
+
+do $$
+begin
+  if to_regclass('neon_auth."user"') is null or to_regclass('neon_auth.account') is null then
+    raise exception 'neon_auth."user" not found: enable Neon Auth on this branch before applying migrations (OPERATIONS §3)';
+  end if;
+end
+$$;
 
 do $$
 begin

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { migrationFiles, seedFiles } from '../../scripts/lib/db.ts';
-import { checkMigrationFiles } from '../../scripts/lib/migrations.ts';
+import { checkMigrationFiles, MIGRATION_MARKERS, migrationKey } from '../../scripts/lib/migrations.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'gymplus-mig-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,6 +32,10 @@ describe('repository migrations', () => {
     assert.deepEqual(names.map((n) => n.replace(/^\d{14}_/, '').replace(/\.sql$/, '')), [
       'platform_baseline', 'w1_foundation', 'p1_sales_leads', 'w2_onboarding', 'w3_workouts', 'w4_reception_access', 'w5_pilot_hardening', 'neon_identity',
     ]);
+  });
+
+  test('every migration has a ledger marker (neon:smoke tells partial from complete)', () => {
+    for (const file of migrationFiles()) assert.ok(MIGRATION_MARKERS[migrationKey(file)], `${file} has no MIGRATION_MARKERS entry`);
   });
 
   test('seeds never create schema (they are fixtures, not migrations)', async () => {

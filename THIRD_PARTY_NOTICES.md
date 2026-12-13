@@ -23,7 +23,9 @@ show approved inventory media or a Gymplus-owned placeholder. See
 ## npm dependencies
 
 Runtime: `pg` (MIT). Development: TypeScript (Apache-2.0), ESLint and
-typescript-eslint (MIT), fake-indexeddb (Apache-2.0, tests only). Full licence texts ship with each package under
+typescript-eslint (MIT), fake-indexeddb (Apache-2.0, tests only), `@neon/config`
+(Apache-2.0, reads `neon.ts` for the Neon CLI) with its dependencies `@neon/sdk` (Apache-2.0),
+`zod` (MIT) and `jiti` (MIT). Full licence texts ship with each package under
 `node_modules/`.
 
 ## qrcode-generator (MIT) — npm dependency, served to browsers unmodified

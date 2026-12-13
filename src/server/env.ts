@@ -54,5 +54,8 @@ export function loadServerEnv(source: Record<string, string | undefined> = proce
   if (!neonAuthBaseUrl) throw new ServerOnlyError('NEON_AUTH_BASE_URL is not set');
   if (!databaseUrl) throw new ServerOnlyError('GYMPLUS_DATABASE_URL is not set');
   if (!neonAuthBaseUrl.startsWith('https://')) throw new ServerOnlyError('NEON_AUTH_BASE_URL must be https');
+  // The reception feed LISTENs; Neon's -pooler endpoint (PgBouncer, transaction mode) silently drops that.
+  const dbHost = URL.canParse(databaseUrl) ? new URL(databaseUrl).hostname : '';
+  if (/-pooler\./.test(dbHost)) throw new ServerOnlyError('GYMPLUS_DATABASE_URL must be the direct Neon endpoint, not the -pooler host (OPERATIONS §2)');
   return { neonAuthBaseUrl, databaseUrl: new SecretValue(databaseUrl) };
 }

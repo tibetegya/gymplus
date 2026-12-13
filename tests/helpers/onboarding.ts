@@ -60,16 +60,24 @@ export function mintJwt(sub: string, claims: Record<string, unknown> = {}, optio
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
   const header = enc({ alg: 'EdDSA', kid: SIGNING_KID });
-  const payload = enc({ iss: ISSUER, aud: ISSUER, sub, id: sub, role: 'authenticated', banned: false, iat: now, exp: now + 900, ...claims });
+  const payload = enc({ iss: ISSUER, aud: ISSUER, sub, id: sub, role: 'authenticated', emailVerified: true, banned: false, iat: now, exp: now + 900, ...claims });
   const input = `${header}.${payload}`;
   const sig = sign(null, Buffer.from(input), options.foreignKey ? FOREIGN.privateKey : SIGNING.privateKey).toString('base64url');
   return `${input}.${sig}`;
 }
 
-/** Creates a fresh Neon Auth user (as Neon Auth would on first sign-in); Gymplus registers it on join. */
-export async function createUser(pool: pg.Pool, label = 'joiner'): Promise<string> {
+/**
+ * Creates a fresh Neon Auth user (as an email-code sign-in would: verified email,
+ * no password); Gymplus registers it on join. `unverified` / `password` model an
+ * email/password sign-up on an address nobody has proven (ADR 0006 §4).
+ */
+export async function createUser(pool: pg.Pool, label = 'joiner', options: { unverified?: boolean; password?: boolean } = {}): Promise<string> {
   const id = randomUUID();
-  await pool.query('insert into neon_auth."user" (id, email) values ($1, $2)', [id, `${label}-${id.slice(0, 8)}@fixture.invalid`]);
+  await pool.query('insert into neon_auth."user" (id, email, "emailVerified") values ($1, $2, $3)',
+    [id, `${label}-${id.slice(0, 8)}@fixture.invalid`, !options.unverified]);
+  if (options.password) {
+    await pool.query(`insert into neon_auth.account ("userId", "providerId", "accountId") values ($1::uuid, 'credential', $1::text)`, [id]);
+  }
   return id;
 }
 

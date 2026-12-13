@@ -3,25 +3,20 @@
 -- Managed Neon Auth (Better Auth) keeps users in neon_auth."user" on the same
 -- branch; Gymplus cannot add triggers to that managed schema. App tables keep
 -- their foreign keys to the Gymplus-owned auth.users registry, and a member's
--- id is registered there on first join from the Neon Auth record:
+-- id is registered there from the Neon Auth record.
 --
---   * only an id that exists in neon_auth."user" and is not banned is
---     registered, so a validly signed token for a deleted or banned Neon Auth
---     user still cannot create a profile (the W2 "unknown identity" guarantee);
---   * only the id is copied: no email or name leaves Neon Auth;
---   * erasure is unchanged (tombstones + ledger, W5): a registered id is never
---     re-activated, because join refuses tombstoned ids before profiles.
---
--- Fails fast if Neon Auth is not enabled on the target branch (tests provide a
--- stand-in in db/tests/test_shim.sql).
-
-do $$
-begin
-  if to_regclass('neon_auth."user"') is null then
-    raise exception 'neon_auth."user" not found: enable Neon Auth on this branch before applying migrations (OPERATIONS §3)';
-  end if;
-end
-$$;
+-- private.register_identity() is the identity gate for join and invitation
+-- acceptance. It answers from the CURRENT Neon Auth row on every call, not from
+-- an earlier registration, so it is false when the user:
+--   * does not exist in neon_auth."user" (never signed up, or deleted since),
+--   * is banned,
+--   * has an unverified email, or
+--   * has a password credential (Gymplus signs in by email code only; a
+--     password account on someone's address is the account pre-hijacking shape,
+--     ADR 0006 §4).
+-- Only the id is copied: no email or name leaves Neon Auth. Erasure is
+-- unchanged (tombstones + ledger, W5). The Neon Auth prerequisite is checked by
+-- the FIRST migration (20261210000000_platform_baseline.sql).
 
 create or replace function private.register_identity(p_user_id uuid)
 returns boolean
@@ -30,11 +25,17 @@ security definer
 set search_path = ''
 as $$
 begin
-  insert into auth.users (id)
-  select u.id from neon_auth."user" u
-   where u.id = p_user_id and u.banned is not true
-  on conflict (id) do nothing;
-  return exists (select 1 from auth.users where id = p_user_id);
+  if not exists (
+    select 1 from neon_auth."user" u
+     where u.id = p_user_id
+       and u.banned is not true
+       and u."emailVerified" is true
+       and not exists (select 1 from neon_auth.account a where a."userId" = u.id and a."providerId" = 'credential')
+  ) then
+    return false;
+  end if;
+  insert into auth.users (id) values (p_user_id) on conflict (id) do nothing;
+  return true;
 end
 $$;
 

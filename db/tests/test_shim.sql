@@ -33,7 +33,14 @@ alter default privileges in schema public grant all on functions to anon, authen
 
 create schema if not exists neon_auth;
 create table if not exists neon_auth."user" (
-  id     uuid primary key default gen_random_uuid(),
-  email  text unique,
-  banned boolean default false
+  id              uuid primary key default gen_random_uuid(),
+  email           text unique,
+  "emailVerified" boolean not null default false,
+  banned          boolean default false
+);
+create table if not exists neon_auth.account (
+  id           uuid primary key default gen_random_uuid(),
+  "userId"     uuid not null references neon_auth."user" (id) on delete cascade,
+  "providerId" text not null,
+  "accountId"  text not null
 );

@@ -114,7 +114,7 @@ media ships yet.
   is rendered from Gymplus-owned glyphs bundled in the PWA plus the exercise
   name. While the inventory is empty, every exercise uses it.
 - CI fails if any image/video file is committed or if AGPL source appears
-  under `src/`, `scripts/` or `supabase/`
+  under `src/`, `scripts/` or `db/`
   (`tests/unit/exercise-media-boundary.test.ts`).
 
 ## 4. Other upstream third-party material (relevant to the W3 fork)

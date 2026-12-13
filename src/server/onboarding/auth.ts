@@ -9,8 +9,9 @@
 //                       issuer = audience = its origin;
 //                       JWKS   = `${NEON_AUTH_BASE_URL}/.well-known/jwks.json`
 //                       (EdDSA / Ed25519, `kid` required; 15-minute tokens).
-// Every token must carry iss, aud, role=authenticated, exp, a UUID sub, and
-// must not be banned or anonymous. There is no shared-secret (HS256) path.
+// Every token must carry iss, aud, role=authenticated, exp, a UUID sub and
+// emailVerified=true, and must not be banned or anonymous. There is no
+// shared-secret (HS256) path.
 import { createPublicKey, verify as verifySignature, type KeyObject } from 'node:crypto';
 import { assertServerRuntime, ServerOnlyError } from '../env.ts';
 
@@ -68,6 +69,9 @@ function checkClaims(claims: Record<string, unknown>, policy: ClaimPolicy): Auth
   const aud = claims.aud;
   const audOk = aud === audience || (Array.isArray(aud) && aud.includes(audience));
   if (!audOk || claims.role !== 'authenticated' || claims.is_anonymous === true || claims.banned === true) return null;
+  // Neon Auth puts `emailVerified` in every token. An unverified address may belong to someone else
+  // (pre-registered with a password before the real owner ever signed in): fail closed.
+  if (claims.emailVerified !== true) return null;
   if (typeof claims.exp !== 'number' || claims.exp + skew < now) return null;
   if (typeof claims.nbf === 'number' && claims.nbf - skew > now) return null;
   if (typeof claims.sub !== 'string' || !UUID.test(claims.sub)) return null;

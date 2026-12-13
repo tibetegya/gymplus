@@ -61,11 +61,29 @@ the existing cached/rate-limited JWKS refetch.
   on Neon), schema `auth` with `auth.jwt()/uid()/role()` reading `request.jwt.claims`,
   and `auth.users(id, email, created_at)` where production rows hold **only the id**.
   `neondb_owner` on Neon has `CREATEROLE` and `BYPASSRLS`, which this requires (checked).
-- `20261216000000_neon_identity.sql` (sorts last): fails fast unless `neon_auth."user"`
-  exists, then `private.register_identity(uuid)` (SECURITY DEFINER, `search_path=''`,
-  EXECUTE to `service_role` only) copies an id into `auth.users` **only if** Neon Auth
-  has that user and it is not banned. Join calls it before creating the profile, so a
-  validly signed token for an unknown or banned user still gets 401 (the W2 guarantee).
+- The baseline is also where the Neon Auth prerequisite lives: it **fails before creating
+  anything** unless `neon_auth."user"` and `neon_auth.account` exist, so a branch without
+  Neon Auth can never end up with a partly applied schema that looks finished.
+  `npm run neon:smoke` additionally checks a per-migration ledger
+  (`MIGRATION_MARKERS` in `scripts/lib/migrations.ts`) and fails on a partial schema
+  instead of reporting "all migrations applied" (`tests/db/neon-smoke.test.ts`).
+- `20261216000000_neon_identity.sql`: `private.register_identity(uuid)` (SECURITY
+  DEFINER, `search_path=''`, EXECUTE to `service_role` only) returns true **only if**
+  Neon Auth has that user **right now**, not banned, with `emailVerified = true` and
+  **no password (`credential`) account**; only then is the id copied into `auth.users`.
+  It reads `neon_auth` on every call, so a ban or deletion in Neon Auth stops the next
+  join or invitation acceptance even for an id registered earlier. Join calls it before
+  creating the profile, so a validly signed token for an unknown, banned, deleted or
+  unverified user gets 401 (the W2 guarantee). The server verifier also rejects any
+  token whose `emailVerified` claim is not `true`.
+- Why the email and password checks: with email/password sign-up on, anyone can
+  create an account for someone else's address and get a (valid, signed) token for it
+  before the owner ever signs in (account pre-hijacking). Gymplus signs in by email code
+  only, so it refuses unverified tokens and any user holding a password account, and
+  email/password sign-in must be **disabled** on every branch (OPERATIONS §2,
+  `M-NEON-AUTH`); `npm run neon:smoke` warns while it is on. Observed live (§8): when the
+  real owner later verifies the address by code, Neon Auth itself deletes the squatter's
+  password account and ends their session; Gymplus does not depend on that.
   We do not add triggers or FKs into `neon_auth`: Neon manages that schema.
 - Operators who invite or seed a user who has not joined yet run
   `select private.register_identity('<uuid>')` first (OPERATIONS §3).
@@ -148,6 +166,26 @@ the shape Neon advises against for new work. The long-running Node server keeps 
   every public table has RLS; no publication; anon reads no gyms; `register_identity`
   refuses unknown ids, registers a real Neon Auth id, and is not callable by
   `authenticated`; audit triggers present.
+- PR #14 review fixes, on a **fresh** branch `pr14-review-fixes` (child of `main`,
+  Neon Auth enabled, nothing else applied): `neon:smoke` without `NEON_SMOKE_APPLY`
+  refused the empty schema; with it, "all 8 migrations applied in order"; re-run
+  "ledger complete"; every check ok, including a real verified password-less user
+  registered and an unverified password user refused. `db:verify` against the branch:
+  `result: OK`. Live Neon Auth JWTs (EdDSA, 900 s) against the server verifier and
+  `register_identity`, throwaway `@example.invalid` users (the OTP was written into the
+  pending `neon_auth.verification` row as owner, standing in for the mailbox):
+  - password sign-up, unverified: token `emailVerified=false` → verifier **rejects**;
+    `register_identity` false.
+  - same address after the owner's email-code sign-in: `emailVerified=true` → accepted;
+    Neon Auth had deleted the password account (0 left), the squatter's old session
+    `/token` → 401 and password sign-in → 401; `register_identity` true.
+  - email-code user: accepted, registered. Banned (`banned=true`): `register_identity`
+    false and Neon Auth refuses OTP sign-in (403). Deleted with `neon neon-auth user
+    delete`: `register_identity` false. Sign-out: `/token` → 401.
+  - after `neon neon-auth config email-password update --enabled false`: password
+    sign-up → 400, email-code sign-in still works, `neon:smoke` prints no WARN.
+  - `neon neon-auth user create` makes an unverified user with an (empty) `credential`
+    account: `register_identity` refuses it until the person signs in by code.
 - Not verified (needs a mailbox and real phones): an end-to-end email OTP sign-in in a
   browser, partitioned-cookie behaviour on iOS/Android, production SMTP.
 
@@ -162,14 +200,19 @@ row is unsigned), so the plan is **re-authentication, not identity migration**:
    configure **custom SMTP** (shared `auth@mail.myneon.app` is for development);
    keep "sign-up" enabled for email OTP; add the production origin as a trusted domain
    (`neon neon-auth domain add https://<app origin>`); disable localhost
-   (`neon neon-auth domain allow-localhost disable`); disable email/password sign-in
-   if only OTP is wanted.
+   (`neon neon-auth domain allow-localhost disable`); **disable email/password
+   sign-in** (`neon neon-auth config email-password update --enabled false`, §3).
 3. Create a least-privilege login role for the app runtime (not `neondb_owner`, which
    has BYPASSRLS): `create role gymplus_app login password …; grant anon, authenticated,
    service_role to gymplus_app with set true, inherit false;` plus `grant connect`, and
    use it in `GYMPLUS_DATABASE_URL` (direct endpoint). Keep `neondb_owner` for migrations.
 4. Apply `db/migrations/*.sql` in order on a **child branch of production** first, run
    `npm run neon:smoke` there, review `neon diff`, then apply to production.
+   **Rollback**: before applying, note the production branch's current LSN/time
+   (`neon branches get main`); if the apply or the post-apply smoke fails, restore
+   the branch to that point (`neon branches restore main ^self@<timestamp>`, which
+   keeps a backup branch) instead of hand-written down-migrations, then keep the old
+   build serving until the cause is fixed on a child branch.
 5. If any Supabase data must survive (only if pilot rehearsal data was entered there):
    export `public`/`private` from Supabase with `pg_dump --data-only`, map each old
    Supabase user id to the new Neon Auth id **after** the person signs in once

@@ -27,6 +27,8 @@ export interface AuthConfig {
 type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const SESSION_KEY = 'gymplus.session.v2';
+/** The pre-Neon session (access + refresh token). Deleted on sight: it must not outlive the migration. */
+const LEGACY_SESSION_KEY = 'gymplus.session.v1';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function claims(token: string): { sub?: unknown; exp?: unknown } | null {
@@ -85,6 +87,7 @@ export class AuthClient {
     this.#fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
     this.#now = options.now ?? Date.now;
     this.#session = null;
+    store.removeItem(LEGACY_SESSION_KEY);
     try {
       const saved = JSON.parse(store.getItem(SESSION_KEY) ?? 'null') as Session | null;
       if (saved && typeof saved.accessToken === 'string' && tokenSubject(saved.accessToken) === saved.userId) this.#session = saved;

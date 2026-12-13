@@ -33,10 +33,15 @@ test('refuses to start while any Supabase setting is left over (no silent half-m
   }
 });
 
-test('missing or non-https configuration fails without echoing values', () => {
+test('missing, non-https or pooled configuration fails without echoing values', () => {
   assert.throws(() => loadServerEnv({ GYMPLUS_DATABASE_URL: DB }), /NEON_AUTH_BASE_URL is not set/);
   assert.throws(() => loadServerEnv({ NEON_AUTH_BASE_URL: AUTH }), /GYMPLUS_DATABASE_URL is not set/);
   assert.throws(() => loadServerEnv({ NEON_AUTH_BASE_URL: 'http://ep-x.invalid/neondb/auth', GYMPLUS_DATABASE_URL: DB }), /https/);
+  const pooled = 'postgresql://gymplus_app:fixture-password-not-real-0002@ep-x-pooler.c-2.eu-central-1.aws.neon.tech/neondb?sslmode=require';
+  assert.throws(() => loadServerEnv({ NEON_AUTH_BASE_URL: AUTH, GYMPLUS_DATABASE_URL: pooled }),
+    (e: Error) => /-pooler/.test(e.message) && !e.message.includes('fixture-password'));
+  const direct = pooled.replace('-pooler', '');
+  assert.equal(loadServerEnv({ NEON_AUTH_BASE_URL: AUTH, GYMPLUS_DATABASE_URL: direct }).databaseUrl.reveal(), direct);
 });
 
 test('refuses to load in a browser-like runtime', () => {

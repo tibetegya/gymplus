@@ -83,7 +83,7 @@ describe('Neon Auth JWT verification (deployment contract)', () => {
   const issuer = 'https://ep-x.neonauth.invalid';
   const sub = '0f000000-0000-4000-8000-000000000001';
   const now = 1_800_000_000;
-  const good = { iss: issuer, aud: issuer, sub, id: sub, role: 'authenticated', banned: false, iat: now, exp: now + 900 };
+  const good = { iss: issuer, aud: issuer, sub, id: sub, role: 'authenticated', emailVerified: true, banned: false, iat: now, exp: now + 900 };
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const hs = (header: object, payload: object, key: string) => {
     const input = `${enc(header)}.${enc(payload)}`;
@@ -107,7 +107,7 @@ describe('Neon Auth JWT verification (deployment contract)', () => {
     assert.deepEqual(await v.verify(eddsa('k1', { ...good, aud: [issuer] })), { userId: sub });
   });
 
-  test('JWKS: rejects wrong issuer/audience/role, expiry, banned or anonymous users, unknown kid, other algorithms and forged signatures', async () => {
+  test('JWKS: rejects wrong issuer/audience/role, expiry, banned, unverified-email or anonymous users, unknown kid, other algorithms and forged signatures', async () => {
     const other = generateKeyPairSync('ed25519');
     const v = createJwksVerifier({ issuer, now: () => now, fetchJwks: async () => ({ keys: [jwk(ed.publicKey, 'k1', 'EdDSA'), jwk(ec.publicKey, 'ec1', 'ES256')] }) });
     const cases = [
@@ -118,6 +118,9 @@ describe('Neon Auth JWT verification (deployment contract)', () => {
       eddsa('k1', { ...good, exp: now - 120 }),
       eddsa('k1', { ...good, nbf: now + 120 }),
       eddsa('k1', { ...good, banned: true }),
+      eddsa('k1', { ...good, emailVerified: false }), // e.g. an email/password sign-up on someone else's address
+      eddsa('k1', { ...good, emailVerified: undefined }),
+      eddsa('k1', { ...good, emailVerified: 'true' }),
       eddsa('k1', { ...good, is_anonymous: true }),
       eddsa('k1', { ...good, sub: 'admin' }),
       eddsa('nope', good),
