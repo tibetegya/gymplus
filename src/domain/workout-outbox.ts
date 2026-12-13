@@ -337,7 +337,7 @@ export function entryView(e: OutboxEntry): EntryView {
 
 /**
  * fetch()-based transport for the PWA. `getAccessToken` returns the current
- * Supabase access token. The gym slug goes in the selector header only.
+ * Neon Auth JWT. The gym slug goes in the selector header only.
  */
 export function createFetchTransport(options: {
   baseUrl: string;

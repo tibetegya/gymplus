@@ -1,5 +1,5 @@
 // Static migration checks (no database): naming and ordering, and the W1
-// deployment rules every migration must follow on Supabase (RLS enabled and
+// deployment rules every migration must follow on Neon (RLS enabled and
 // default privileges revoked for every new table; SECURITY DEFINER functions
 // revoked from PUBLIC; no destructive statements). Used by
 // tests/unit/migrations.test.ts and scripts/db-verify.ts.
@@ -65,7 +65,7 @@ export function checkMigrationFiles(files: readonly string[]): MigrationProblem[
       const named = new RegExp(`revoke (?:all|execute) on function[^;]*\\b${esc}\\s*\\(`).test(lower);
       const schemaWide = new RegExp(`revoke (?:all|execute) on all functions in schema ${schema}\\s+from[^;]*\\bpublic\\b`).test(lower);
       if (!named && !schemaWide) {
-        problems.push({ file, problem: `SECURITY DEFINER ${name} has no "revoke ... on function" (Supabase grants EXECUTE to PUBLIC by default)` });
+        problems.push({ file, problem: `SECURITY DEFINER ${name} has no "revoke ... on function" (Postgres grants EXECUTE to PUBLIC by default)` });
       }
     }
 

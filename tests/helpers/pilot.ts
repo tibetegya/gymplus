@@ -6,7 +6,7 @@ import type pg from 'pg';
 import { createAccessApi, mountApis, RECEPTION_STREAM_ROUTE } from '../../src/server/access/api.ts';
 import type { ReceptionFeed, StreamOptions } from '../../src/server/access/feed.ts';
 import { createObservability, instrumentApi, instrumentStream, type LogRecord } from '../../src/server/observability.ts';
-import { combineVerifiers, createJwksVerifier } from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier } from '../../src/server/onboarding/auth.ts';
 import { createOnboardingApi, type ApiResponse } from '../../src/server/onboarding/api.ts';
 import { createWorkoutApi } from '../../src/server/workouts/api.ts';
 import type { SyncTransport } from '../../src/domain/workout-outbox.ts';
@@ -18,7 +18,7 @@ import { staticCatalog } from './workouts.ts';
 export function pilotHarness(pool: pg.Pool) {
   const records: LogRecord[] = [];
   const obs = createObservability({ sink: (r) => records.push(r) });
-  const verifier = combineVerifiers({ jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }) });
+  const verifier = createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS });
   const unexpected: unknown[] = [];
   const onUnexpected = (surface: string) => {
     const log = obs.unexpectedError(surface);

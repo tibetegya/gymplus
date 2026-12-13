@@ -14,7 +14,7 @@ const walk = (dir: string): string[] =>
   });
 
 const leadSources = [...walk(join(root, 'src/domain/leads')), ...walk(join(root, 'src/server/leads'))].map((f) => relative(root, f));
-const migration = read('supabase/migrations/20261211010000_p1_sales_leads.sql');
+const migration = read('db/migrations/20261211010000_p1_sales_leads.sql');
 
 test('lead modules contain no outreach capability (messaging SDKs, WhatsApp, SMS, email, send calls)', () => {
   assert.ok(leadSources.length >= 7);

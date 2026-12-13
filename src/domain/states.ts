@@ -1,5 +1,5 @@
 // Explicit state vocabularies. These mirror the Postgres enums and
-// private.is_allowed_transition() in supabase/migrations/*_w1_foundation.sql;
+// private.is_allowed_transition() in db/migrations/*_w1_foundation.sql;
 // tests/db/states-contract.test.ts fails if the two drift apart.
 
 export const GYM_ROLES = ['owner', 'admin', 'staff', 'trainer', 'member'] as const;

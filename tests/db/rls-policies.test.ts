@@ -56,7 +56,7 @@ describe('default deny (catalog)', () => {
     }
   });
 
-  test('test database carries Supabase-style permissive default privileges (so grant tests are meaningful)', async () => {
+  test('test database carries worst-case permissive default privileges (so grant tests are meaningful)', async () => {
     const acl = await rows<{ acl: string }>(
       service,
       `select d.defaclacl::text as acl from pg_default_acl d join pg_namespace n on n.oid = d.defaclnamespace

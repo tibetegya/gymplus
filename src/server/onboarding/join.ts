@@ -65,8 +65,11 @@ export async function joinGym(pool: Pool, userId: string, request: JoinRequest):
       const lock = await c.query<{ erased: boolean }>('select private.lock_member($1) as erased', [userId]);
       if (lock.rows[0]?.erased) throw new OnboardingError(403, 'account_erased');
 
-      // The authenticated identity must exist in Supabase Auth: the profiles ->
-      // auth.users foreign key rejects a validly signed token for a deleted user.
+      // The authenticated identity must exist (and not be banned) in Neon Auth:
+      // register_identity copies only the id into auth.users, and the profiles ->
+      // auth.users foreign key rejects anything it did not register (ADR 0006 §3).
+      const registered = await c.query<{ ok: boolean }>('select private.register_identity($1) as ok', [userId]);
+      if (!registered.rows[0]?.ok) throw new OnboardingError(401, 'unauthenticated');
       try {
         await c.query('insert into public.profiles (id) values ($1) on conflict (id) do nothing', [userId]);
       } catch (error) {

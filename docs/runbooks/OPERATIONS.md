@@ -2,15 +2,18 @@
 
 Audience: the engineer or operator who runs the pilot backend. For the
 front-desk procedures, see [RECEPTIONIST_PILOT_RUNBOOK.md](RECEPTIONIST_PILOT_RUNBOOK.md).
-For the design, see [ADR 0005](../adr/0005-w5-pilot-hardening.md). For the
+For the design, see [ADR 0005](../adr/0005-w5-pilot-hardening.md) and, for the
+Neon platform (Lakebase Postgres 16 + Managed Neon Auth, project
+`aged-base-68131575`, `aws-eu-central-1`), [ADR 0006](../adr/0006-supabase-to-neon-migration.md). For the
 go/no-go evidence, see [PHASE1_RELEASE_GATE.md](../release/PHASE1_RELEASE_GATE.md).
 
 > **Current state of `main`.** The repository holds the server-side APIs,
 > database, tests, ops scripts, and a thin PWA shell (member app and
 > reception tablet screens) served by an HTTP entrypoint: `npm start`
-> (production, §12) and `npm run dev` (local only, §12). The shell has not
-> yet been run against the real Supabase project; every M-* check in the
-> release gate is still pending.
+> (production, §12) and `npm run dev` (local only, §12). The platform is
+> Neon (ADR 0006); Supabase is no longer used. The shell has not yet been run
+> against the production Neon branch; every M-* check in the release gate,
+> including the Neon cutover checks, is still pending.
 
 ## 1. Local setup and verification
 
@@ -22,29 +25,41 @@ npm run lint        # eslint + tsc --noEmit
 npm test            # fresh postgres:16-alpine (or $DATABASE_URL): shim + migrations + seeds, then every test
 npm run db:verify   # migration ordering + pg_dump/pg_restore round trip, JSON report, exit 1 on mismatch
 npm run db:reset                 # schema + fixture seeds only; prints the URL (container keeps running)
-npm run db:reset -- --rehearsal  # ...plus the W5 rehearsal gyms (supabase/pilot/rehearsal_seed.sql)
+npm run db:reset -- --rehearsal  # ...plus the W5 rehearsal gyms (db/pilot/rehearsal_seed.sql)
+NEON_SMOKE_DATABASE_URL=... npm run neon:smoke  # real migrations on a Neon DEV branch with Neon Auth (§3)
 ```
+
+Neon workflow (branch-first, credentials never on disk in the repo):
+
+```sh
+neon link --project-id aged-base-68131575 --no-env-pull   # once; writes .neon (gitignored)
+neon checkout <feature> --create --no-env-pull             # one Neon branch per git branch
+neon neon-auth enable --branch <feature>                  # or `neon deploy` (neon.ts declares auth: true)
+DATABASE_URL="$(neon connection-string <feature>)" npm test   # scratch DBs on the dev branch, never production
+```
+
+`neon env pull` is not used: inject connection strings at runtime and never
+print, commit or paste them.
 
 `npm test` and `npm run db:reset` start a `postgres:16-alpine` container when
 `DATABASE_URL` is unset. `db:reset` leaves the container running; stop it
 with `docker stop <id>` when done. `db:verify` creates and drops
 `gymplus_verify_src` and `gymplus_verify_restore` on the target server. Never
-point it, or any test command, at a production server.
+point it, or any test command, at a production server or the Neon `main` branch;
+a Neon dev branch is fine.
 
 ## 2. Environment and secrets checklist
 
 | Variable | Where | Rule |
 | --- | --- | --- |
-| `SUPABASE_URL` | server | Issuer is `$SUPABASE_URL/auth/v1`; JWKS from `/auth/v1/.well-known/jwks.json` |
-| `SUPABASE_SERVICE_ROLE_KEY` | server only | Bypasses RLS. Read only in `src/server/env.ts`; never `NEXT_PUBLIC_*`, never logged (lint and tests enforce this) |
-| `SUPABASE_JWT_SECRET` | server only, **legacy** | Remove it once the project issues asymmetric (ES256/RS256) tokens; while it is unset, HS256 is refused |
+| `NEON_AUTH_BASE_URL` | server, **public value** | The production branch's Managed Neon Auth URL (`https://ep-….neonauth.….aws.neon.tech/neondb/auth`). Issuer and audience are its origin; JWKS is `<url>/.well-known/jwks.json` (EdDSA). Sent to browsers via `/config.json` and allowed in CSP `connect-src`. Must be `https` |
+| any `SUPABASE_*` / `NEXT_PUBLIC_SUPABASE_*` | nowhere | **Remove.** `npm start` refuses to run while one is set (ADR 0006), so a half-migrated deployment cannot start |
 | `GYMPLUS_PASS_KEY` | server only | ≥ 32 random characters. It only makes the live-pass code unpredictable and is never an access credential. Rotating it changes the codes on screen; nothing else |
 | `OPENGYM_FORK_URL` | server only | Internal URL of the deployed AGPL fork service (see §10) |
-| `OPS_DATABASE_URL` | operator shell only | Direct connection for `npm run ops`. Use a role that can `set role service_role` |
-| `OPS_ERASURE_LEDGER` | operator shell only | Path of the off-database erasure ledger (JSON lines: auth uuid, ticket ref, time; no names or phones). Keep it on durable storage **outside the database and its dumps**, backed up with the same retention as the ticket tracker, mode 0600. Required by `ops -- erase` and `ops -- erasures` (§6 step 3, §7) |
+| `OPS_DATABASE_URL` | operator shell only | Direct (non `-pooler`) Neon connection for `npm run ops`. Use a role that can `set role service_role` |
+| `OPS_ERASURE_LEDGER` | operator shell only | Path of the off-database erasure ledger (JSON lines: Neon Auth user uuid, ticket ref, time; no names or phones). Keep it on durable storage **outside the database and its dumps**, backed up with the same retention as the ticket tracker, mode 0600. Required by `ops -- erase` and `ops -- erasures` (§6 step 3, §7) |
 | `GOOGLE_PLACES_API_KEY`, `P1_PLACES_LIVE_SIGNOFF` | P1 only | Not needed for the member pilot (P1 is non-blocking) |
-| `GYMPLUS_DATABASE_URL` | server only (`npm start`) | Direct or **session-mode** connection (the reception feed holds one `LISTEN` connection; a transaction pooler breaks it) with a role that can `set role authenticated` / `service_role`. Deliberately not `DATABASE_URL`, which the test commands treat as a disposable server |
-| `SUPABASE_ANON_KEY` | server, **public value** | Sent to browsers via `/config.json` for Supabase Auth sign-in only. Public by design; never put the service-role key here |
+| `GYMPLUS_DATABASE_URL` | server only (`npm start`) | **Direct** Neon endpoint (not the `-pooler` host: the reception feed holds one `LISTEN` connection, which PgBouncer transaction mode breaks), `sslmode=require`, with a login role that can `set role anon` / `authenticated` / `service_role` and has no BYPASSRLS of its own (`gymplus_app`, ADR 0006 §9 step 3; not `neondb_owner`). Wrapped as a secret in `src/server/env.ts`, never logged. Deliberately not `DATABASE_URL`, which the test commands treat as a disposable server |
 | `APP_ORIGIN` | server | Public HTTPS origin of the PWA (join and check-in QR URLs). `http://` is accepted only for localhost |
 | `TRUSTED_PROXY_HOPS` | server | Number of trusted proxies in front of the app (default 0 = socket peer). Sets `clientAddress` (below, M-CLIENT-ADDRESS) |
 | `PORT`, `HOST`, `METRICS_PORT`, `METRICS_HOST` | server | Defaults `8080`, `0.0.0.0`, `9464`, `127.0.0.1`. Keep the metrics listener off the public network |
@@ -65,8 +80,13 @@ Deployment contracts that the code cannot enforce for you:
   `detail`.
 - **Body limit**: mount with `toNodeHandler(api, { maxBodyBytes: WORKOUT_MAX_BODY_BYTES })`
   (64 KiB) or an equivalent framework limit.
-- **Realtime**: `public.reception_events` must be in the `supabase_realtime`
-  publication. The W4 migration adds it when the publication exists.
+- **Realtime**: there is none to configure. The reception feed is LISTEN/NOTIFY
+  over `GYMPLUS_DATABASE_URL` + SSE (W4); no table is in any publication.
+- **Neon Auth** (production branch, before go-live; `M-NEON-AUTH`): custom SMTP
+  configured (the shared `auth@mail.myneon.app` sender is for development);
+  the production origin added with `neon neon-auth domain add https://<origin>`;
+  localhost disabled with `neon neon-auth domain allow-localhost disable`;
+  email OTP enabled; Data API left **disabled**.
 
 ## 3. Deploying the database
 
@@ -74,13 +94,21 @@ Deployment contracts that the code cannot enforce for you:
    (CI runs all three).
 2. Back up production first (§6) and keep the dump until the release is
    accepted.
-3. Apply `supabase/migrations/*.sql` **in filename order**
-   (`supabase db push` / `supabase migration up`). Migrations are forward
-   only. A migration that drops or truncates is rejected by
+3. Enable Neon Auth on the target branch first (`neon neon-auth enable --branch
+   <branch>` or `neon deploy`): `20261216000000_neon_identity.sql` stops with an
+   error if `neon_auth."user"` is missing. Then create a child branch of the
+   target, apply there, run `npm run neon:smoke` and `neon diff`, and only then
+   apply `db/migrations/*.sql` **in filename order** to the target as
+   `neondb_owner` (it creates the request roles, so it needs CREATEROLE and
+   BYPASSRLS): `for f in db/migrations/*.sql; do psql "$URL" -v ON_ERROR_STOP=1 -1 -f "$f"; done`
+   with `URL` injected from `neon connection-string`, never echoed. Migrations
+   are forward only. A migration that drops or truncates is rejected by
    `scripts/lib/migrations.ts`; such a change needs its own reviewed plan.
-4. **Never** apply `supabase/tests/supabase_shim.sql` (test stand-in for
-   Supabase roles), `supabase/seed/*.sql` (test fixture) or
-   `supabase/pilot/rehearsal_seed.sql` (published fake identities and device
+   To invite or seed a person who has signed in to Neon Auth but has not
+   joined yet, register them first: `select private.register_identity('<uuid>')`.
+4. **Never** apply `db/tests/test_shim.sql` (test stand-in for
+   Neon Auth and permissive grants), `db/seed/*.sql` (test fixture) or
+   `db/pilot/rehearsal_seed.sql` (published fake identities and device
    secrets) to production.
 5. Post-deploy checks (as a superuser, read-only):
 
@@ -91,8 +119,10 @@ Deployment contracts that the code cannot enforce for you:
    -- clients can execute only the RLS helpers + respond_to_gym_invitation
    select n.nspname, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname in ('public','private','sales') and has_function_privilege('authenticated', p.oid, 'EXECUTE');
-   -- the receptionist feed is published
-   select * from pg_publication_tables where tablename = 'reception_events';
+   -- nothing is published (no Supabase Realtime); expect zero rows
+   select * from pg_publication_tables where schemaname = 'public';
+   -- request roles: NOLOGIN; only service_role has BYPASSRLS
+   select rolname, rolcanlogin, rolbypassrls from pg_roles where rolname in ('anon','authenticated','service_role');
    ```
 
    The expected results are pinned in `tests/db/w5-hardening.test.ts` and
@@ -163,8 +193,10 @@ Suggested alerts:
 they are manual check M-BACKUP.
 
 - **RPO ≤ 24 h, with PITR ≤ 5 min where available.** Take a nightly logical
-  dump (`pg_dump -Fc`) of the Gymplus database, plus WAL archiving or
-  Supabase PITR if the hosting plan provides it.
+  dump (`pg_dump -Fc`) of the Gymplus database, plus Neon's point-in-time
+  restore (the project's history retention window; confirm it covers the
+  RPO on the current plan). Neon Auth's own tables (`neon_auth`) live in the
+  same database, so a branch restore brings identities back with the data.
 - **RTO ≤ 2 h** to a fresh database.
 - Keep dumps encrypted, off the database host, for 30 days. Dumps contain
   personal data: profiles and phone numbers. Restrict access to the
@@ -183,7 +215,7 @@ they are manual check M-BACKUP.
 3. It proves the two databases are identical: per-table row counts and
    content digests across `public`, `private`, `sales` and `auth`, plus a
    schema digest of policies, RLS flags, grants, triggers and their enabled
-   state, function bodies and the Realtime publication.
+   state, function bodies and any publication (none since ADR 0006).
    The schema digest also covers constraints (the unique keys behind
    idempotency and the race fixes), indexes and column-level grants.
 4. It proves the restored `audit_events` and `reception_events` are still
@@ -204,10 +236,12 @@ evidence.
 1. Declare an incident (§9, SEV-1 if members cannot check in). Pause writers
    by stopping the API deployment, so the desk falls back to the manual list
    (receptionist runbook §6). **Writers stay stopped until step 3 passes.**
-2. Pick the dump or PITR target. Restore into a **new** database:
-   `createdb gymplus_restore && pg_restore --exit-on-error -d gymplus_restore <dump>`.
-   On hosted Supabase, use the dashboard restore or PITR into a new project
-   instead.
+2. Pick the restore point. Preferred on Neon: a **new branch** at that point,
+   `neon branches create --name restore-<date> --parent main@<ISO timestamp>`,
+   never `neon branches restore main …` until step 3 passes on the new branch.
+   It restores `neon_auth` consistently with the app data. From a logical dump
+   instead: `createdb gymplus_restore && pg_restore --exit-on-error -d gymplus_restore <dump>`
+   on a scratch branch (Neon Auth tables then come from the dump).
 3. **Re-apply every erasure (mandatory, before anything can write or read
    member data).** The restored database predates some erasures, so those
    people's names, phones, devices and active memberships are back, and with
@@ -227,8 +261,10 @@ evidence.
       **It must exit 0**, with `holding` equal to `checked`. Exit 1 lists the
       tickets whose data or access is still present. Fix those and run it
       again. Do not continue to step 4 while it fails.
-   4. Re-do the Auth-identity step (§7 step 4) for any ticket closed after
-      the restore point, if the Auth project was restored as well.
+   4. Re-do the Auth-identity step (§7 step 4) on the restored branch for
+      **every** ledger entry: a Neon restore brings deleted Neon Auth users
+      back with their email. `neon neon-auth user delete <uuid> --branch restore-<date>`
+      (a "not found" answer is fine).
 4. Verify on the restored database:
    - the §3 post-deploy queries;
    - `select count(*) from public.audit_events` against the last known
@@ -267,8 +303,9 @@ runbook §8).
    Verify the requester's identity in person or through the account's own
    signed-in session. Do not paste names or phone numbers into the ticket
    title.
-2. Find the auth user id from Supabase Auth (dashboard or admin API) using
-   the identity you verified.
+2. Find the Neon Auth user id (Console → Auth → Users on the production
+   branch, or read-only SQL `select id from neon_auth."user" where email = $1`)
+   using the identity you verified.
 3. Run
    `OPS_DATABASE_URL=… OPS_ERASURE_LEDGER=… npm run ops -- erase --user <uuid> --ref DPR-2027-004 --confirm`.
    It first appends `{user_id, request_ref, recorded_at}` to the
@@ -299,10 +336,11 @@ runbook §8).
 
    Confirm with `npm run ops -- erasures verify`. It checks every ledger
    entry against the live database.
-4. Remove the Auth identity: Supabase Auth admin "update user" to clear the
-   phone, replace the email with `erased+<uuid>@invalid`, and ban the user.
-   **Do not hard-delete** the auth user. Ledgers reference the membership
-   (FK restrict), so a delete would fail.
+4. Remove the Auth identity: `neon neon-auth user delete <uuid> --branch main`.
+   This deletes the email and sessions held by Neon Auth. It is safe: no
+   Gymplus table references `neon_auth`, and `auth.users` keeps only the
+   pseudonymous uuid that the ledgers reference (ADR 0006 §3). Issued JWTs
+   stay valid for at most 15 minutes, but the tombstone already ends access.
 5. What remains: pseudonymous ids in the append-only ledgers, kept as
    security and financial evidence. Also any free text staff typed into
    device-switch override reasons. Staff are told never to type personal data
@@ -348,9 +386,11 @@ runbook §8).
 
 Steps for SEV-1 data exposure:
 
-1. Rotate the exposed secret. For the service-role key, rotate the JWT
-   signing keys and service key in Supabase. For `GYMPLUS_PASS_KEY`, redeploy
-   with a new value.
+1. Rotate the exposed secret. For a database URL, reset that role's password
+   (`neon roles reset-password <role>`, or `alter role … password` for
+   `gymplus_app`) and redeploy. For Neon Auth signing keys, ask Neon support
+   to rotate the branch JWKS (the server refetches on an unknown `kid`). For
+   `GYMPLUS_PASS_KEY`, redeploy with a new value.
 2. Preserve logs and `audit_events`, which are append-only.
 3. Identify the affected gyms and people through the audit trail.
 4. The owner decides on notification under Uganda's Data Protection and
@@ -416,7 +456,7 @@ and serves them as ES modules. Nothing under `src/server/**` is ever served
 | --- | --- |
 | `/`, `/join`, `/check-in`, `/reception`, `/about` | The PWA shell (strict CSP, no inline script) |
 | `/app/web/*.ts`, `/app/domain/*.ts`, `/sw.js`, `/vendor/qrcode.mjs`, `/app.css`, `/manifest.webmanifest` | Client modules, service worker, QR encoder (MIT), styles |
-| `/config.json` | Public values only: Supabase URL and anon key |
+| `/config.json` | Public values only: the Neon Auth URL (`authUrl`) |
 | `/api/*` | W2/W3/W4 APIs behind `instrumentApi`; `GET /api/reception/stream` behind `instrumentStream` |
 | `METRICS_HOST:METRICS_PORT` `/metrics`, `/healthz` | **Separate listener**, loopback by default (M-OBS-WIRING) |
 
@@ -425,7 +465,7 @@ challenge travels in the URL fragment, is read once and removed from the
 address bar. The reception tablet is the same app: a staff account on a
 trusted device sees *Reception*, *Pending devices* and (owner/admin) *Join QR*.
 
-### Local run (no Supabase needed)
+### Local run (no Neon project needed)
 
 ```sh
 npm ci
@@ -440,23 +480,27 @@ owner (use as the reception tablet), Nora, an R1 member with a plan and no
 device yet, and a fresh sign-up with no gym. The other rehearsal identities
 own seeded device secrets that a browser cannot (and must not be able to)
 import, so in a browser they would only show *device pending*. Open each link in its own browser profile (one profile = one phone).
-Auth is a random per-run signing key standing in for Supabase, so the SMS/email
+Auth is a random per-run Ed25519 key standing in for Neon Auth, so the email
 sign-in form does not work locally, and nothing done with `npm run dev`
-counts towards any M-* check. Ctrl-C stops the server and the container.
+counts towards any M-* check. To try the real email sign-in, point a dev
+server at a Neon dev branch with Neon Auth enabled (`NEON_AUTH_BASE_URL` of
+that branch; localhost origins are trusted by default on dev branches). Ctrl-C stops the server and the container.
 
-### Pilot deployment on the real Supabase project (manual, M-* pending)
+### Pilot deployment on Neon (manual, M-* pending; cutover BLOCKED, ADR 0006 §9)
 
-1. Deploy the database (§3) and record M-DEPLOY.
-2. In Supabase Auth: enable phone (SMS provider) and/or email one-time codes;
-   set the Site URL to `APP_ORIGIN`. Prefer asymmetric JWT signing keys, then
-   leave `SUPABASE_JWT_SECRET` unset (M-SECRETS).
+1. Owner decision on sign-in (email-only vs phone linking vs self-managed
+   Better Auth) recorded in M-NEON-AUTH. **SMS sign-in does not exist on
+   Managed Neon Auth**; the PWA currently offers email codes only.
+2. Neon Auth on the production branch (§2 "Neon Auth"): custom SMTP, the
+   production origin as a trusted domain, localhost disabled. Deploy the
+   database (§3) and record M-DEPLOY. Create the `gymplus_app` runtime role
+   (ADR 0006 §9 step 3).
 3. Run the openGym fork service (§10) and set `OPENGYM_FORK_URL` to it.
 4. On the app host (Node ≥ 22.18, `npm ci --omit=dev`), set:
 
    ```sh
-   GYMPLUS_DATABASE_URL=postgres://...      # direct/session connection, see §2
-   SUPABASE_URL=https://<ref>.supabase.co
-   SUPABASE_ANON_KEY=<anon key>             # public
+   GYMPLUS_DATABASE_URL=postgresql://gymplus_app:...@ep-<endpoint>.eu-central-1.aws.neon.tech/neondb?sslmode=require   # direct, see §2
+   NEON_AUTH_BASE_URL=https://ep-<endpoint>.neonauth.c-<n>.eu-central-1.aws.neon.tech/neondb/auth   # public
    GYMPLUS_PASS_KEY=<>= 32 random chars>    # server only
    APP_ORIGIN=https://<pilot domain>
    TRUSTED_PROXY_HOPS=1                     # one TLS proxy that appends X-Forwarded-For

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "tests", "scripts", "eslint.config.mjs"]
+  "include": ["src", "tests", "scripts", "eslint.config.mjs", "neon.ts"]
 }

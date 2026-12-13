@@ -249,7 +249,8 @@ async function main(): Promise<number> {
     const kinds: Record<string, number> = {};
     for (const line of a.schemaLines) kinds[line.split(' ')[0]!] = (kinds[line.split(' ')[0]!] ?? 0) + 1;
     report.schema_objects = kinds;
-    for (const kind of ['policy', 'rel', 'trigger', 'fn', 'pub', 'constraint', 'index', 'colacl']) {
+    // No 'pub' here: since ADR 0006 no table is published (no Supabase Realtime); any publication still digests.
+    for (const kind of ['policy', 'rel', 'trigger', 'fn', 'constraint', 'index', 'colacl']) {
       if (!kinds[kind]) failures.push(`schema digest covers no ${kind} lines; the catalog query is broken`);
     }
     if (mismatched.length) failures.push(`table content differs after restore: ${mismatched.join(', ')}`);

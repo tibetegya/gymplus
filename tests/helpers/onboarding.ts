@@ -1,22 +1,23 @@
 // Harness for W2 API tests. These flows COMMIT (join, rotate, devices), so each
 // test file gets its own clone of the template database built by
 // scripts/run-tests.ts and never disturbs the rolled-back W1 suite.
-import { createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { after } from 'node:test';
 import pg from 'pg';
-import { combineVerifiers, createHs256Verifier, createJwksVerifier, type Jwk } from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier, type Jwk } from '../../src/server/onboarding/auth.ts';
 import { createOnboardingApi, type ApiResponse } from '../../src/server/onboarding/api.ts';
 import type { RateLimits } from '../../src/server/onboarding/rate-limit.ts';
-import { SecretValue } from '../../src/server/env.ts';
 
-export const JWT_SECRET = 'w2-test-only-jwt-secret-0123456789abcdef';
-export const ISSUER = 'https://project.supabase.invalid/auth/v1';
-/** Test signing key published through an in-memory JWKS, like a Supabase project's ES256 key. */
-const SIGNING = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-export const SIGNING_KID = 'w2-test-es256';
+/** Origin of a Neon Auth base URL (https://ep-….neonauth…/neondb/auth): Neon Auth's iss and aud. */
+export const ISSUER = 'https://ep-test.neonauth.invalid';
+/** Test signing key published through an in-memory JWKS, like a Neon Auth branch's Ed25519 key. */
+const SIGNING = generateKeyPairSync('ed25519');
+export const SIGNING_KID = 'w2-test-eddsa';
 export const TEST_JWKS: { keys: Jwk[] } = {
-  keys: [{ ...(SIGNING.publicKey.export({ format: 'jwk' }) as Jwk), kid: SIGNING_KID, alg: 'ES256', use: 'sig' }],
+  keys: [{ ...(SIGNING.publicKey.export({ format: 'jwk' }) as Jwk), kid: SIGNING_KID, alg: 'EdDSA' }],
 };
+/** A second, unpublished key: tokens it signs must be rejected. */
+const FOREIGN = generateKeyPairSync('ed25519');
 export const APP_ORIGIN = 'https://app.gymplus.invalid';
 export const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -52,33 +53,30 @@ export async function freshDatabase(): Promise<pg.Pool> {
 }
 
 /**
- * Mints a Supabase-style access token. Default: ES256 with the test JWKS key.
- * Passing a string as the third argument signs a LEGACY HS256 token with it.
+ * Mints a Neon Auth-style access token (EdDSA, iss = aud = Auth origin, 15 min).
+ * `foreignKey: true` signs with a key that is not in the JWKS.
  */
-export function mintJwt(sub: string, claims: Record<string, unknown> = {}, hs256Secret?: string): string {
+export function mintJwt(sub: string, claims: Record<string, unknown> = {}, options: { foreignKey?: boolean } = {}): string {
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const header = enc(hs256Secret ? { alg: 'HS256', typ: 'JWT' } : { alg: 'ES256', typ: 'JWT', kid: SIGNING_KID });
-  const payload = enc({
-    iss: ISSUER,
-    sub,
-    aud: 'authenticated',
-    role: 'authenticated',
-    is_anonymous: false,
-    exp: Math.floor(Date.now() / 1000) + 3600,
-    ...claims,
-  });
+  const now = Math.floor(Date.now() / 1000);
+  const header = enc({ alg: 'EdDSA', kid: SIGNING_KID });
+  const payload = enc({ iss: ISSUER, aud: ISSUER, sub, id: sub, role: 'authenticated', banned: false, iat: now, exp: now + 900, ...claims });
   const input = `${header}.${payload}`;
-  const sig = hs256Secret
-    ? createHmac('sha256', hs256Secret).update(input).digest('base64url')
-    : sign('sha256', Buffer.from(input), { key: SIGNING.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+  const sig = sign(null, Buffer.from(input), options.foreignKey ? FOREIGN.privateKey : SIGNING.privateKey).toString('base64url');
   return `${input}.${sig}`;
 }
 
-/** Creates a fresh Supabase-style auth user (as Supabase Auth would on sign-up). */
+/** Creates a fresh Neon Auth user (as Neon Auth would on first sign-in); Gymplus registers it on join. */
 export async function createUser(pool: pg.Pool, label = 'joiner'): Promise<string> {
   const id = randomUUID();
-  await pool.query('insert into auth.users (id, email) values ($1, $2)', [id, `${label}-${id.slice(0, 8)}@fixture.invalid`]);
+  await pool.query('insert into neon_auth."user" (id, email) values ($1, $2)', [id, `${label}-${id.slice(0, 8)}@fixture.invalid`]);
   return id;
+}
+
+/** What an operator runs before inviting or seeding a Neon Auth user who has not joined yet (OPERATIONS §3). */
+export async function registerIdentity(pool: pg.Pool, userId: string): Promise<void> {
+  const { rows } = await pool.query<{ ok: boolean }>('select private.register_identity($1) as ok', [userId]);
+  if (!rows[0]?.ok) throw new Error(`${userId} is not a Neon Auth user`);
 }
 
 export const newDeviceSecret = (): string => randomBytes(32).toString('base64url');
@@ -97,10 +95,7 @@ export interface CallOptions {
 export function harness(pool: pg.Pool, limits: Partial<RateLimits> = {}) {
   const api = createOnboardingApi({
     pool,
-    verifier: combineVerifiers({
-      jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
-      hs256: createHs256Verifier(new SecretValue(JWT_SECRET), { issuer: ISSUER }),
-    }),
+    verifier: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
     appOrigin: APP_ORIGIN,
     // Fixtures rotate tokens for every new member; the admin limit has its own test.
     limits: { token_admin_user: { limit: 10_000, windowSeconds: 600 }, ...limits },

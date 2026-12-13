@@ -7,7 +7,7 @@ import type { CheckInResult } from '../../src/domain/access.ts';
 import { eraseMemberPersonalData } from '../../src/server/ops.ts';
 import { DESK_A } from '../helpers/access.ts';
 import { U } from '../helpers/db.ts';
-import { createUser, freshDatabase, newDeviceSecret, SLUG_A, SLUG_B } from '../helpers/onboarding.ts';
+import { createUser, freshDatabase, newDeviceSecret, registerIdentity, SLUG_A, SLUG_B } from '../helpers/onboarding.ts';
 import { idem, pilotHarness } from '../helpers/pilot.ts';
 
 const pool = await freshDatabase();
@@ -49,6 +49,7 @@ describe('double taps and parallel tabs', () => {
     // returning visitor). A brand-new profile insert happens to serialise the
     // race; an existing profile does not.
     const userId = await createUser(pool, 'w5double');
+    await registerIdentity(pool, userId);
     await pool.query(`insert into public.profiles (id, full_name) values ($1, 'Double Tap')`, [userId]);
     const qr = await token();
     const results = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/join', { as: userId, body: { via: 'qr', token: qr } })));

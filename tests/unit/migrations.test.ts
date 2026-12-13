@@ -27,10 +27,10 @@ describe('repository migrations', () => {
     assert.deepEqual(checkMigrationFiles(files), []);
   });
 
-  test('W5 sorts last and every unit has exactly one migration in delivery order', () => {
+  test('the Neon platform baseline sorts first, Neon identity last, and every unit has exactly one migration in delivery order', () => {
     const names = migrationFiles().map((f) => f.split('/').pop()!);
     assert.deepEqual(names.map((n) => n.replace(/^\d{14}_/, '').replace(/\.sql$/, '')), [
-      'w1_foundation', 'p1_sales_leads', 'w2_onboarding', 'w3_workouts', 'w4_reception_access', 'w5_pilot_hardening',
+      'platform_baseline', 'w1_foundation', 'p1_sales_leads', 'w2_onboarding', 'w3_workouts', 'w4_reception_access', 'w5_pilot_hardening', 'neon_identity',
     ]);
   });
 
@@ -55,7 +55,7 @@ describe('the checker catches', () => {
     assert.ok(problems.some((p) => p.includes('w9_no_timestamp.sql') && p.includes('name must be')));
   });
 
-  test('a table without RLS or without the Supabase default-privilege revoke', () => {
+  test('a table without RLS or without the default-privilege revoke', () => {
     assert.deepEqual(checkMigrationFiles([file('20270101000000_ok.sql', GOOD_TABLE)]), []);
     const noRls = checkMigrationFiles([file('20270101000001_no_rls.sql', 'create table public.x (id int);\nrevoke all on public.x from public, anon;')]);
     assert.match(noRls[0]!.problem, /enable row level security/);

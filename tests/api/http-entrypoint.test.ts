@@ -14,7 +14,7 @@ import { createReceptionFeed, type ReceptionFeed } from '../../src/server/access
 import { clientAddressFor, createApp } from '../../src/server/http.ts';
 import { catalogFromEnv, readConfig } from '../../src/server/main.ts';
 import { createObservability } from '../../src/server/observability.ts';
-import { combineVerifiers, createJwksVerifier } from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier } from '../../src/server/onboarding/auth.ts';
 import { CatalogUnavailableError } from '../../src/server/workouts/opengym-adapter.ts';
 import { PASS_KEY } from '../helpers/access.ts';
 import { createUser, freshDatabase, ISSUER, mintJwt, SLUG_A, TEST_JWKS } from '../helpers/onboarding.ts';
@@ -32,12 +32,12 @@ let proxiedBase = '';
 function deps(trustedProxyHops = 0) {
   return {
     pool, feed, trustedProxyHops,
-    verifier: combineVerifiers({ jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }) }),
+    verifier: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
     appOrigin: 'https://app.gymplus.invalid',
     passKey: PASS_KEY,
     catalog: staticCatalog(),
     obs: createObservability({ sink: () => undefined }),
-    publicConfig: { supabaseUrl: 'https://project.supabase.invalid', supabaseAnonKey: 'anon-public-key' },
+    publicConfig: { authUrl: 'https://ep-test.neonauth.invalid/neondb/auth' },
   };
 }
 
@@ -75,7 +75,7 @@ describe('HTTP entrypoint', () => {
         const csp = res.headers.get('content-security-policy')!;
         assert.match(csp, /default-src 'self'/);
         assert.match(csp, /script-src 'self';/);
-        assert.match(csp, /connect-src 'self' https:\/\/project\.supabase\.invalid/);
+        assert.match(csp, /connect-src 'self' https:\/\/ep-test\.neonauth\.invalid(;|$)/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.match(await res.text(), /<script type="module" src="\/app\/web\/app\.ts">/);
@@ -99,16 +99,16 @@ describe('HTTP entrypoint', () => {
       ]) {
         const res = await fetch(base + path);
         assert.equal(res.status, 404, path);
-        assert.doesNotMatch(await res.text(), /SERVICE_ROLE|loadPassKey|process\.env/, path);
+        assert.doesNotMatch(await res.text(), /DATABASE_URL|loadPassKey|process\.env/, path);
       }
       assert.equal((await fetch(`${base}/`, { method: 'POST' })).status, 404);
     });
 
-    test('/config.json carries only the public Supabase URL and anon key', async () => {
+    test('/config.json carries only the public Neon Auth URL (no dev sign-in links in production)', async () => {
       const res = await fetch(`${base}/config.json`);
       assert.equal(res.headers.get('cache-control'), 'no-store');
       const text = await res.text();
-      assert.deepEqual(JSON.parse(text), { supabaseUrl: 'https://project.supabase.invalid', supabaseAnonKey: 'anon-public-key' });
+      assert.deepEqual(JSON.parse(text), { authUrl: 'https://ep-test.neonauth.invalid/neondb/auth' });
       assert.ok(!text.includes(PASS_KEY.reveal()));
     });
 
@@ -202,21 +202,22 @@ describe('HTTP entrypoint', () => {
 
   describe('startup configuration (npm start)', () => {
     const env = {
-      GYMPLUS_DATABASE_URL: 'postgres://app@db/postgres', SUPABASE_URL: 'https://ref.supabase.co/', SUPABASE_ANON_KEY: 'anon',
+      GYMPLUS_DATABASE_URL: 'postgres://app@db/postgres', NEON_AUTH_BASE_URL: 'https://ep-x.neonauth.invalid/neondb/auth/',
       APP_ORIGIN: 'https://gym.example/', TRUSTED_PROXY_HOPS: '1',
     };
 
     test('reads the documented variables and fails fast on missing or unsafe ones', () => {
       const c = readConfig(env);
-      assert.equal(c.supabaseUrl, 'https://ref.supabase.co');
+      assert.equal(c.neonAuthBaseUrl, 'https://ep-x.neonauth.invalid/neondb/auth');
+      assert.equal(c.databaseUrl.reveal(), 'postgres://app@db/postgres');
       assert.equal(c.appOrigin, 'https://gym.example');
       assert.equal(c.port, 8080);
       assert.equal(c.metricsHost, '127.0.0.1', 'metrics bind to loopback by default');
       assert.equal(c.trustedProxyHops, 1);
-      assert.equal(readConfig({ ...env, SUPABASE_ANON_KEY: undefined, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'pub' }).supabaseAnonKey, 'pub');
+      assert.throws(() => readConfig({ ...env, SUPABASE_URL: 'https://ref.supabase.co' }), /no longer uses Supabase/);
       assert.equal(readConfig({ ...env, APP_ORIGIN: 'http://localhost:8080' }).appOrigin, 'http://localhost:8080');
-      for (const name of ['GYMPLUS_DATABASE_URL', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'APP_ORIGIN'] as const) {
-        assert.throws(() => readConfig({ ...env, [name]: undefined }), new RegExp(name === 'SUPABASE_ANON_KEY' ? 'ANON_KEY' : name));
+      for (const name of ['GYMPLUS_DATABASE_URL', 'NEON_AUTH_BASE_URL', 'APP_ORIGIN'] as const) {
+        assert.throws(() => readConfig({ ...env, [name]: undefined }), new RegExp(name));
       }
       assert.throws(() => readConfig({ ...env, APP_ORIGIN: 'http://gym.example' }), /https/);
       assert.throws(() => readConfig({ ...env, TRUSTED_PROXY_HOPS: 'two' }), /TRUSTED_PROXY_HOPS/);

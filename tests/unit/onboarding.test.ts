@@ -7,9 +7,7 @@ import { describe, test } from 'node:test';
 import {
   DEFAULT_THEME, JOIN_TOKEN_PATTERN, joinUrl, normalizePairingCode, onboardingPlan, sanitizeHouseRules, sanitizeTheme,
 } from '../../src/domain/onboarding.ts';
-import {
-  combineVerifiers, createHs256Verifier, createJwksVerifier, loadAuthVerifier, type Jwk,
-} from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier, loadAuthVerifier, type Jwk } from '../../src/server/onboarding/auth.ts';
 import { generateJoinToken, hashJoinToken } from '../../src/server/onboarding/join-tokens.ts';
 import { canRecoverFor, hashDeviceSecret } from '../../src/server/onboarding/devices.ts';
 import { SecretValue } from '../../src/server/env.ts';
@@ -80,92 +78,85 @@ describe('join tokens', () => {
   });
 });
 
-describe('Supabase JWT verification (deployment contract)', () => {
-  const issuer = 'https://ref.supabase.invalid/auth/v1';
+describe('Neon Auth JWT verification (deployment contract)', () => {
+  // Shapes observed on the Neon dev branch (ADR 0006 §2): EdDSA/Ed25519, iss = aud = Auth origin, 15-minute exp.
+  const issuer = 'https://ep-x.neonauth.invalid';
   const sub = '0f000000-0000-4000-8000-000000000001';
   const now = 1_800_000_000;
-  const good = { iss: issuer, sub, aud: 'authenticated', role: 'authenticated', exp: now + 60 };
+  const good = { iss: issuer, aud: issuer, sub, id: sub, role: 'authenticated', banned: false, iat: now, exp: now + 900 };
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const hs = (header: object, payload: object, key: string) => {
     const input = `${enc(header)}.${enc(payload)}`;
     return `${input}.${createHmac('sha256', key).update(input).digest('base64url')}`;
   };
+  const ed = generateKeyPairSync('ed25519');
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const asym = (alg: 'ES256' | 'RS256', kid: string, payload: object, key = alg === 'ES256' ? ec.privateKey : rsa.privateKey) => {
-    const input = `${enc({ alg, kid, typ: 'JWT' })}.${enc(payload)}`;
-    const sig = sign('sha256', Buffer.from(input), alg === 'ES256' ? { key, dsaEncoding: 'ieee-p1363' } : key);
-    return `${input}.${sig.toString('base64url')}`;
+  const eddsa = (kid: string, payload: object, key: KeyObject = ed.privateKey) => {
+    const input = `${enc({ alg: 'EdDSA', kid })}.${enc(payload)}`;
+    return `${input}.${sign(null, Buffer.from(input), key).toString('base64url')}`;
   };
-  const jwk = (k: KeyObject, kid: string, alg: string): Jwk => ({ ...(k.export({ format: 'jwk' }) as Jwk), kid, alg, use: 'sig' });
+  const es256 = (kid: string, payload: object) => {
+    const input = `${enc({ alg: 'ES256', kid })}.${enc(payload)}`;
+    return `${input}.${sign('sha256', Buffer.from(input), { key: ec.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+  };
+  const jwk = (k: KeyObject, kid: string, alg: string): Jwk => ({ ...(k.export({ format: 'jwk' }) as Jwk), kid, alg });
 
-  test('JWKS: accepts ES256 and RS256 tokens from the project key set, returning only the subject', async () => {
-    const v = createJwksVerifier({ issuer, now: () => now, fetchJwks: async () => ({ keys: [jwk(ec.publicKey, 'ec1', 'ES256'), jwk(rsa.publicKey, 'rsa1', 'RS256')] }) });
-    assert.deepEqual(await v.verify(asym('ES256', 'ec1', good)), { userId: sub });
-    assert.deepEqual(await v.verify(asym('RS256', 'rsa1', good)), { userId: sub });
+  test('JWKS: accepts EdDSA tokens from the branch key set, returning only the subject', async () => {
+    const v = createJwksVerifier({ issuer, now: () => now, fetchJwks: async () => ({ keys: [jwk(ed.publicKey, 'k1', 'EdDSA')] }) });
+    assert.deepEqual(await v.verify(eddsa('k1', good)), { userId: sub });
+    assert.deepEqual(await v.verify(eddsa('k1', { ...good, aud: [issuer] })), { userId: sub });
   });
 
-  test('JWKS: rejects wrong issuer/audience/role, expiry, anonymous sessions, unknown kid, alg/key mismatch and forged signatures', async () => {
-    const other = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const v = createJwksVerifier({ issuer, now: () => now, fetchJwks: async () => ({ keys: [jwk(ec.publicKey, 'ec1', 'ES256'), jwk(rsa.publicKey, 'rsa1', 'RS256')] }) });
+  test('JWKS: rejects wrong issuer/audience/role, expiry, banned or anonymous users, unknown kid, other algorithms and forged signatures', async () => {
+    const other = generateKeyPairSync('ed25519');
+    const v = createJwksVerifier({ issuer, now: () => now, fetchJwks: async () => ({ keys: [jwk(ed.publicKey, 'k1', 'EdDSA'), jwk(ec.publicKey, 'ec1', 'ES256')] }) });
     const cases = [
-      asym('ES256', 'ec1', { ...good, iss: 'https://evil.invalid/auth/v1' }),
-      asym('ES256', 'ec1', { ...good, iss: undefined }),
-      asym('ES256', 'ec1', { ...good, aud: 'service' }),
-      asym('ES256', 'ec1', { ...good, role: 'service_role' }),
-      asym('ES256', 'ec1', { ...good, exp: now - 120 }),
-      asym('ES256', 'ec1', { ...good, nbf: now + 120 }),
-      asym('ES256', 'ec1', { ...good, is_anonymous: true }),
-      asym('ES256', 'ec1', { ...good, sub: 'admin' }),
-      asym('ES256', 'nope', good),
-      asym('ES256', 'ec1', good, other.privateKey),
-      asym('ES256', 'rsa1', good), // ES256 header pointing at the RSA key
-      `${enc({ alg: 'none', kid: 'ec1' })}.${enc(good)}.`,
-      hs({ alg: 'HS256', kid: 'ec1' }, good, 'whatever'), // HMAC never reaches the JWKS verifier
+      eddsa('k1', { ...good, iss: 'https://ep-evil.neonauth.invalid' }),
+      eddsa('k1', { ...good, iss: undefined }),
+      eddsa('k1', { ...good, aud: 'authenticated' }),
+      eddsa('k1', { ...good, role: 'service_role' }),
+      eddsa('k1', { ...good, exp: now - 120 }),
+      eddsa('k1', { ...good, nbf: now + 120 }),
+      eddsa('k1', { ...good, banned: true }),
+      eddsa('k1', { ...good, is_anonymous: true }),
+      eddsa('k1', { ...good, sub: 'admin' }),
+      eddsa('nope', good),
+      eddsa('k1', good, other.privateKey),
+      es256('ec1', good), // only EdDSA is accepted, even for a published ES256 key
+      `${enc({ alg: 'none', kid: 'k1' })}.${enc(good)}.`,
+      hs({ alg: 'HS256', kid: 'k1' }, good, 'whatever'), // no shared-secret path exists
     ];
     for (const token of cases) assert.equal(await v.verify(token), null, token.slice(0, 40));
   });
 
   test('JWKS: picks up a rotated key on an unknown kid (rate-limited refetch)', async () => {
     let t = now;
-    const next = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    let set = [jwk(ec.publicKey, 'k1', 'ES256')];
+    const next = generateKeyPairSync('ed25519');
+    let set = [jwk(ed.publicKey, 'k1', 'EdDSA')];
     let fetches = 0;
     const v = createJwksVerifier({ issuer, now: () => t, fetchJwks: async () => { fetches++; return { keys: set }; } });
-    assert.ok(await v.verify(asym('ES256', 'k1', { ...good, exp: t + 60 })));
-    set = [jwk(ec.publicKey, 'k1', 'ES256'), jwk(next.publicKey, 'k2', 'ES256')];
+    assert.ok(await v.verify(eddsa('k1', { ...good, exp: t + 60 })));
+    set = [jwk(ed.publicKey, 'k1', 'EdDSA'), jwk(next.publicKey, 'k2', 'EdDSA')];
     // Within the cooldown an unknown kid does not hammer the JWKS endpoint.
-    assert.equal(await v.verify(asym('ES256', 'k2', { ...good, exp: t + 60 }, next.privateKey)), null);
+    assert.equal(await v.verify(eddsa('k2', { ...good, exp: t + 60 }, next.privateKey)), null);
     t += 31;
-    assert.ok(await v.verify(asym('ES256', 'k2', { ...good, exp: t + 60 }, next.privateKey)));
+    assert.ok(await v.verify(eddsa('k2', { ...good, exp: t + 60 }, next.privateKey)));
     assert.equal(fetches, 2);
   });
 
-  test('legacy HS256 only when configured, and still issuer-checked', async () => {
-    const secret = 'unit-test-secret-unit-test-secret-xx';
-    const legacy = createHs256Verifier(new SecretValue(secret), { issuer, now: () => now });
-    const jwks = createJwksVerifier({ issuer, now: () => now, fetchJwks: async () => ({ keys: [] }) });
-    assert.deepEqual(await legacy.verify(hs({ alg: 'HS256' }, good, secret)), { userId: sub });
-    assert.equal(await legacy.verify(hs({ alg: 'HS256' }, { ...good, iss: 'https://x.invalid/auth/v1' }, secret)), null);
-    assert.equal(await legacy.verify(hs({ alg: 'HS256' }, good, 'other-secret-other-secret-other-xx')), null);
-    const withLegacy = combineVerifiers({ jwks, hs256: legacy });
-    const withoutLegacy = combineVerifiers({ jwks });
-    assert.ok(await withLegacy.verify(hs({ alg: 'HS256' }, good, secret)));
-    assert.equal(await withoutLegacy.verify(hs({ alg: 'HS256' }, good, secret)), null, 'HS256 is refused unless explicitly enabled');
-  });
-
-  test('loadAuthVerifier derives issuer and JWKS URL from SUPABASE_URL; secrets never print', async () => {
-    assert.throws(() => loadAuthVerifier({}), /SUPABASE_URL is not set/);
-    assert.throws(() => createHs256Verifier(new SecretValue('x'.repeat(32)), { issuer: 'not-an-issuer' }), /issuer/);
+  test('loadAuthVerifier derives issuer (origin) and JWKS URL from NEON_AUTH_BASE_URL; secrets never print', async () => {
+    assert.throws(() => loadAuthVerifier({}), /NEON_AUTH_BASE_URL is not set/);
+    assert.throws(() => loadAuthVerifier({ NEON_AUTH_BASE_URL: 'http://ep-x.neonauth.invalid/neondb/auth' }), /https origin/);
+    assert.throws(() => createJwksVerifier({ issuer: 'https://ep-x.neonauth.invalid/neondb/auth', fetchJwks: async () => ({ keys: [] }) }), /origin/);
     const urls: string[] = [];
     const fakeFetch = (async (url: string) => {
       urls.push(String(url));
-      return new Response(JSON.stringify({ keys: [jwk(ec.publicKey, 'ec1', 'ES256')] }), { status: 200 });
+      return new Response(JSON.stringify({ keys: [jwk(ed.publicKey, 'k1', 'EdDSA')] }), { status: 200 });
     }) as typeof fetch;
-    const v = loadAuthVerifier({ SUPABASE_URL: 'https://ref.supabase.invalid/' }, fakeFetch);
+    const v = loadAuthVerifier({ NEON_AUTH_BASE_URL: 'https://ep-x.neonauth.invalid/neondb/auth/' }, fakeFetch);
     const live = { ...good, exp: Math.floor(Date.now() / 1000) + 60 };
-    assert.deepEqual(await v.verify(asym('ES256', 'ec1', live)), { userId: sub });
-    assert.deepEqual(urls, ['https://ref.supabase.invalid/auth/v1/.well-known/jwks.json']);
+    assert.deepEqual(await v.verify(eddsa('k1', live)), { userId: sub });
+    assert.deepEqual(urls, ['https://ep-x.neonauth.invalid/neondb/auth/.well-known/jwks.json']);
     const secret = 'unit-test-secret-unit-test-secret-xx';
     const wrapped = new SecretValue(secret);
     assert.ok(!inspect(wrapped).includes(secret) && !JSON.stringify({ wrapped }).includes(secret));

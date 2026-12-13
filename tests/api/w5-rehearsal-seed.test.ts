@@ -1,4 +1,4 @@
-// W5 deterministic rehearsal seed (supabase/pilot/rehearsal_seed.sql): applies
+// W5 deterministic rehearsal seed (db/pilot/rehearsal_seed.sql): applies
 // cleanly on top of the fixture, is identical on every application, keeps its
 // published workout keys canonical, and drives the receptionist rehearsal
 // through the real APIs with the documented device secrets.
@@ -12,7 +12,7 @@ import { pilotMetrics } from '../../src/server/ops.ts';
 import { freshDatabase, newDeviceSecret } from '../helpers/onboarding.ts';
 import { idem, pilotHarness } from '../helpers/pilot.ts';
 
-const SEED = readFileSync(new URL('../../supabase/pilot/rehearsal_seed.sql', import.meta.url), 'utf8');
+const SEED = readFileSync(new URL('../../db/pilot/rehearsal_seed.sql', import.meta.url), 'utf8');
 const R1 = 'rehearsal-gym-kololo';
 const R2 = 'rehearsal-gym-ntinda';
 const id = (prefix: string, n: number) => `${prefix}000000-0000-4000-8000-${String(n).padStart(12, '0')}`;

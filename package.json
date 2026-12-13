@@ -18,10 +18,12 @@
     "db:reset": "node scripts/run-tests.ts --reset-only",
     "db:verify": "node scripts/db-verify.ts",
     "ops": "node scripts/ops.ts",
-    "leads:purge": "node scripts/purge-lead-cache.ts"
+    "leads:purge": "node scripts/purge-lead-cache.ts",
+    "neon:smoke": "node scripts/neon-smoke.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@neon/config": "1.14.8",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
     "eslint": "^10.16.0",

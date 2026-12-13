@@ -1,14 +1,13 @@
 // Harness for W3 workout API tests (per-file database clone, like W2).
 import type pg from 'pg';
-import { combineVerifiers, createHs256Verifier, createJwksVerifier } from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier } from '../../src/server/onboarding/auth.ts';
 import type { ApiResponse } from '../../src/server/onboarding/api.ts';
 import type { RateLimits } from '../../src/server/onboarding/rate-limit.ts';
-import { SecretValue } from '../../src/server/env.ts';
 import { createWorkoutApi } from '../../src/server/workouts/api.ts';
 import { createStaticCatalogProvider, type ExerciseCatalogProvider } from '../../src/server/workouts/opengym-adapter.ts';
 import type { SyncTransport } from '../../src/domain/workout-outbox.ts';
 import type { EventResult, WorkoutEvent } from '../../src/domain/workouts.ts';
-import { ISSUER, JWT_SECRET, mintJwt, TEST_JWKS } from './onboarding.ts';
+import { ISSUER, mintJwt, TEST_JWKS } from './onboarding.ts';
 
 export const FORK_SOURCE = { source_url: 'https://github.com/tibetegya/opengym-gymplus', source_commit: 'a492f366c70ff8e89766659c4df5b5fa3396144e' };
 
@@ -45,10 +44,7 @@ export function staticCatalog(): ExerciseCatalogProvider {
 export function workoutHarness(pool: pg.Pool, options: { limits?: Partial<RateLimits>; catalog?: ExerciseCatalogProvider } = {}) {
   const api = createWorkoutApi({
     pool,
-    verifier: combineVerifiers({
-      jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
-      hs256: createHs256Verifier(new SecretValue(JWT_SECRET), { issuer: ISSUER }),
-    }),
+    verifier: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
     catalog: options.catalog ?? staticCatalog(),
     limits: options.limits,
     onUnexpectedError: (error) => {

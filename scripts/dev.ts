@@ -1,29 +1,31 @@
 // `npm run dev`: the real app (src/server/http.ts) on a local rehearsal database,
-// for trying the PWA in a browser without a Supabase project. LOCAL ONLY.
+// for trying the PWA in a browser without a Neon project. LOCAL ONLY.
 //
 //  * database: shim + migrations + fixture seeds + the W5 rehearsal seed in a
 //    fresh `gymplus_dev` database ($DATABASE_URL server, else a disposable
 //    postgres:16-alpine container that is stopped on exit);
-//  * auth: a random per-run HS256 secret stands in for Supabase Auth; the
-//    script prints sign-in links (`/#access_token=...`, the same fragment a
-//    Supabase magic link uses) for the rehearsal identities. The OTP sign-in
-//    form needs a real Supabase project and does not work here;
+//  * auth: a random per-run Ed25519 key (in-memory JWKS) stands in for Neon
+//    Auth; the script prints dev sign-in links (`/#access_token=...`, honoured
+//    only because this server sets publicConfig.devLinks) for the rehearsal
+//    identities. The email-code sign-in form needs a real Neon Auth branch;
 //  * catalogue: a two-exercise static catalogue instead of the openGym fork.
-import { randomBytes, createHmac } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import pg from 'pg';
 import { OPENGYM_FORK } from '../src/domain/exercise-catalog.ts';
 import { createReceptionFeed } from '../src/server/access/feed.ts';
 import { SecretValue } from '../src/server/env.ts';
 import { createApp } from '../src/server/http.ts';
-import { createHs256Verifier } from '../src/server/onboarding/auth.ts';
+import { createJwksVerifier, type Jwk } from '../src/server/onboarding/auth.ts';
 import { createStaticCatalogProvider } from '../src/server/workouts/opengym-adapter.ts';
 import { applyFiles, openServer, recreateDatabase, REHEARSAL_SEED, testSchemaFiles, waitForServer } from './lib/db.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
-const ISSUER = 'http://supabase.dev.invalid/auth/v1';
-const SECRET = randomBytes(32).toString('base64url');
+const AUTH_URL = 'https://auth.dev.invalid/neondb/auth';
+const ISSUER = new URL(AUTH_URL).origin;
+const KEY = generateKeyPairSync('ed25519');
+const JWKS = { keys: [{ ...(KEY.publicKey.export({ format: 'jwk' }) as Jwk), kid: 'dev', alg: 'EdDSA' }] };
 
 const IDENTITIES: [string, string][] = [
   ['R1 owner (staff console, reception tablet, join QR)', 'f1000000-0000-4000-8000-000000000001'],
@@ -34,10 +36,10 @@ const IDENTITIES: [string, string][] = [
 
 function mint(sub: string): string {
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const input = `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc({
-    iss: ISSUER, sub, aud: 'authenticated', role: 'authenticated', is_anonymous: false, exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+  const input = `${enc({ alg: 'EdDSA', kid: 'dev' })}.${enc({
+    iss: ISSUER, aud: ISSUER, sub, role: 'authenticated', banned: false, exp: Math.floor(Date.now() / 1000) + 12 * 3600,
   })}`;
-  return `${input}.${createHmac('sha256', SECRET).update(input).digest('base64url')}`;
+  return `${input}.${sign(null, Buffer.from(input), KEY.privateKey).toString('base64url')}`;
 }
 
 const server = openServer();
@@ -49,14 +51,14 @@ const pool = new pg.Pool({ connectionString: url, max: 10 });
 const feed = await createReceptionFeed(pool);
 const app = createApp({
   pool, feed,
-  verifier: createHs256Verifier(new SecretValue(SECRET), { issuer: ISSUER }),
+  verifier: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => JWKS }),
   appOrigin: ORIGIN,
   passKey: new SecretValue(randomBytes(32).toString('base64url')),
   catalog: createStaticCatalogProvider([
     { id: 'barbell-back-squat', name: 'Barbell Back Squat', category: 'strength', primaryMuscles: ['quadriceps'], equipment: ['barbell'], instructions: ['Brace, sit down between your hips, drive up.'], textSource: 'opengym' },
     { id: 'push-up', name: 'Push-up', category: 'bodyweight', primaryMuscles: ['chest'], equipment: [], instructions: ['Keep a straight line from head to heels.'], textSource: 'opengym' },
   ], { source_url: OPENGYM_FORK.repository, source_commit: OPENGYM_FORK.published_commit }),
-  publicConfig: { supabaseUrl: 'http://supabase.dev.invalid', supabaseAnonKey: 'dev-has-no-anon-key' },
+  publicConfig: { authUrl: AUTH_URL, devLinks: true },
 });
 const http = createServer((req, res) => void app.handler(req, res)).listen(PORT, '127.0.0.1');
 const metrics = createServer(app.metricsHandler).listen(PORT + 1, '127.0.0.1');

@@ -14,11 +14,11 @@ check-in) and W5 (hardening) build on — without building those units.
 ## Decision
 
 1. **Database-first, Supabase-native layout.**
-   - `supabase/migrations/` — plain SQL migrations, applied in filename order
+   - `db/migrations/` — plain SQL migrations, applied in filename order
      (compatible with `supabase db push` / `supabase migration up`).
-   - `supabase/seed/two_gyms.sql` — reproducible two-tenant fixture with fixed
+   - `db/seed/two_gyms.sql` — reproducible two-tenant fixture with fixed
      UUIDs and dates relative to `current_date`.
-   - `supabase/tests/supabase_shim.sql` — test-only stand-in for Supabase's
+   - `db/tests/test_shim.sql` — test-only stand-in for Supabase's
      `anon` / `authenticated` / `service_role` roles, `auth.users` and
      `auth.uid()` / `auth.role()` / `auth.jwt()` (same `request.jwt.claims`
      GUC that PostgREST sets). It is never applied to a real Supabase project.

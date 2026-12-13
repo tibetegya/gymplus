@@ -204,7 +204,7 @@ the database:
 
 ### 5. Deterministic rehearsal data and backup/restore proof
 
-- `supabase/pilot/rehearsal_seed.sql` holds two isolated rehearsal gyms with
+- `db/pilot/rehearsal_seed.sql` holds two isolated rehearsal gyms with
   every receptionist-facing state:
   - ready, lapsed, pending new phone, no device, suspended;
   - dual-gym member and fresh sign-up;
@@ -212,7 +212,7 @@ the database:
 
   All values are fixed: UUIDs, published rehearsal-only device secrets, and
   workout events with canonical idempotency keys. Check-in history is
-  produced by the real decision function. It is **not** in `supabase/seed/`,
+  produced by the real decision function. It is **not** in `db/seed/`,
   so the automated fixture is unchanged. Apply it with
   `npm run db:reset -- --rehearsal`. It must never be applied to production.
   `tests/api/w5-rehearsal-seed.test.ts` proves it is identical across

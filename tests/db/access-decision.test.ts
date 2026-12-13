@@ -261,9 +261,9 @@ describe('RLS and privileges for W4 tables', () => {
     assert.deepEqual((await rows<{ id: string }>(user(U.ownerB), 'select id from public.reception_desks')).map((r) => r.id), [DESK_B]);
   });
 
-  test('reception_events is published to Supabase Realtime with only minimal columns granted to clients', async () => {
-    const pub = await rows(service, `select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'reception_events'`);
-    assert.equal(pub.length, 1);
+  test('reception_events is in no logical-replication publication (SSE is the only feed) and clients get only minimal columns', async () => {
+    const pub = await rows(service, `select pubname from pg_publication_tables where schemaname = 'public' and tablename = 'reception_events'`);
+    assert.deepEqual(pub, []);
     const { rows: cols } = await pool.query<{ column_name: string }>(
       `select column_name from information_schema.column_privileges
         where table_schema = 'public' and table_name = 'reception_events' and grantee = 'authenticated' and privilege_type = 'SELECT' order by 1`,

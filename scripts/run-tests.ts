@@ -1,4 +1,4 @@
-// Runs the full suite: applies supabase/tests/supabase_shim.sql, every migration
+// Runs the full suite: applies db/tests/test_shim.sql, every migration
 // and every seed file (filename order) to a fresh database, then runs `node --test`.
 // The same schema is also built into a template database that tests needing
 // committed writes (W2 API flows) clone per test file (tests/helpers/fresh-db.ts),
@@ -8,7 +8,7 @@
 // DATABASE_URL unset -> start a disposable postgres:16-alpine container via docker.
 //
 // Flags: --reset-only  (apply schema + seed, skip tests; keeps the container running)
-//        --rehearsal   (with --reset-only: also apply supabase/pilot/rehearsal_seed.sql,
+//        --rehearsal   (with --reset-only: also apply db/pilot/rehearsal_seed.sql,
 //                       the W5 two-gym receptionist rehearsal data; never production)
 import { spawnSync } from 'node:child_process';
 import pg from 'pg';

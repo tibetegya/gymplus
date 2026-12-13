@@ -1,10 +1,10 @@
 -- W5 deterministic multi-gym REHEARSAL seed.
 --
--- Applied AFTER the migrations (and optionally after supabase/seed/*.sql) to a
+-- Applied AFTER the migrations (and optionally after db/seed/*.sql) to a
 -- local or staging database for receptionist rehearsal, metrics checks and
 -- backup/restore verification:
 --     npm run db:reset -- --rehearsal        (local docker or $DATABASE_URL)
--- It is NOT part of supabase/seed/, so the automated test fixture is unchanged,
+-- It is NOT part of db/seed/, so the automated test fixture is unchanged,
 -- and it must NEVER be applied to production: every identity, phone number and
 -- device secret below is fictional and published in this repository.
 --

@@ -30,7 +30,7 @@ export function parseScannedChallenge(scanned: unknown): string | null {
 
 // ---------------------------------------------------------------------------
 // Decision vocabulary (mirrors access_decisions.reason and
-// private.access_check_in() in supabase/migrations/*_w4_reception_access.sql)
+// private.access_check_in() in db/migrations/*_w4_reception_access.sql)
 // ---------------------------------------------------------------------------
 
 /** Denials that are recorded as a decision and shown on the receptionist tablet. */

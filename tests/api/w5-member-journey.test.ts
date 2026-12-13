@@ -57,7 +57,7 @@ async function journey(g: GymCase, fullName: string): Promise<JourneyResult> {
   assert.equal(preview.status, 200);
   assert.equal((preview.body as { gym: { name: string } }).gym.name, g.name);
 
-  // 2. Supabase sign-in (minted token), join, land in that gym only.
+  // 2. Neon Auth sign-in (minted token), join, land in that gym only.
   const userId = await createUser(pool, 'w5journey');
   const joined = await call('POST', '/api/join', { as: userId, body: { via: 'qr', token } });
   assert.equal(joined.status, 201, JSON.stringify(joined.body));

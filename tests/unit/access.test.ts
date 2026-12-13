@@ -49,7 +49,7 @@ test('every denial and rejection has a next action and member copy; tablet copy 
 });
 
 test('the decision vocabulary matches the database check constraint', () => {
-  const sql = readFileSync(new URL('../../supabase/migrations/20261214000000_w4_reception_access.sql', import.meta.url), 'utf8');
+  const sql = readFileSync(new URL('../../db/migrations/20261214000000_w4_reception_access.sql', import.meta.url), 'utf8');
   const block = /reason\s+text check \(reason is null or reason in \(([^)]*)\)\)/.exec(sql)![1]!;
   const inSql = [...block.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
   assert.deepEqual(inSql, [...ACCESS_DENIAL_REASONS].sort());
