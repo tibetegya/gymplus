@@ -4,12 +4,10 @@ Audience: front-desk staff and the gym manager at the pilot gym. For backend
 operations, see [OPERATIONS.md](OPERATIONS.md).
 
 > **Before the live pilot.** The member app (PWA) and the reception tablet
-> screen are **not built yet**: `main` has the server and its tests, but no
-> UI and no way to open the system in a browser. Every step below describes
-> what the screens will do, using the exact states and messages the server
-> already returns (tested). Until the PWA exists, rehearse with the
-> engineer, using the rehearsal gyms (§9) and the API test harness. The
-> sections marked **[needs PWA]** cannot be done on real phones yet.
+> screen now exist (one web app: members and staff open the same address).
+> They have **not yet been run on the real pilot system**, and the go-live
+> checks in the release gate are all still pending. Rehearse with the
+> engineer first (§9). Screen names below are the app's own labels.
 
 ## 1. What the system decides, and what you decide
 
@@ -39,11 +37,14 @@ the tablet's current QR is refused as *not a live code*.
 
 ## 2. Opening the desk (daily)
 
-1. **[needs PWA]** Sign in on the reception tablet with your own staff
-   account. The tablet must be **your approved device**. A new tablet is
-   approved the same way as a member's phone (§5), by the manager.
-2. Open the desk screen for *Front desk*. A new QR appears and changes about
-   every 20 seconds and after each scan. If it stops changing, see §6.
+1. Sign in on the reception tablet with your own staff account (open the
+   Gymplus address, `…/reception`). The tablet must be **your approved
+   device** (*Device* tab says *This phone is your trusted device*). A new
+   tablet is approved the same way as a member's phone (§5), by the manager.
+2. Open the *Reception* tab and choose *Front desk* (asked once per tablet).
+   A new QR appears; it changes about every 30 seconds and after each scan.
+   The screen says *Live* when check-ins arrive in real time. If it stops
+   changing, see §6.
 3. Check the event list is live: the manager or you do one test scan with a
    member account, and *Checked in* should appear within a few seconds.
 4. Keep the **paper fallback list** at the desk (§6): date, time, member
@@ -51,13 +52,14 @@ the tablet's current QR is refused as *not a live code*.
 
 ## 3. Onboarding a new member (joining the gym)
 
-1. **[needs PWA]** Point the person to the **wall QR**, the gym's join
-   poster. They scan it with their phone camera, see the gym's name and
-   colours, and sign in with their phone number (SMS code).
+1. Point the person to the **wall QR**, the gym's join poster (an owner or
+   admin prints it from the *Join QR* tab). They scan it with their phone
+   camera, see the gym's name and colours, and sign in with their phone
+   number (SMS code).
 2. If the gym allows directory join, they can also search for the gym in
    the app. Otherwise the app says *scan the gym's QR* (QR only).
-3. After joining, the app asks them to **set up this phone**. The first
-   phone of a membership is approved automatically.
+3. After joining, they open *Device* and tap **Register this phone**. The
+   first phone of a membership is approved automatically.
 4. Taking payment and starting a plan happens outside Gymplus during the
    pilot. Payments are out of scope. Once the manager records the plan, the
    member's pass shows *Ready*.
@@ -67,7 +69,8 @@ the tablet's current QR is refused as *not a live code*.
 
 ## 4. Daily check-in
 
-1. The member opens Gymplus, taps **Check in** and scans the tablet's QR.
+1. The member scans the tablet's QR **with their phone camera**. It opens
+   Gymplus and checks them in. (The app's *Check in* tab explains this.)
 2. The tablet shows the result within a few seconds, and so does the member's
    phone:
    - **Checked in.** Let them in.
@@ -99,17 +102,19 @@ them to scan the **current** QR. After 10 bad scans in 10 minutes the member
 is paused from check-in for a few minutes, which stops guessing. Ask them to
 wait, or refer to the manager.
 
-### Device recovery (lost, broken or new phone) [needs PWA]
+### Device recovery (lost, broken or new phone)
 
-1. The member installs Gymplus on the new phone and signs in. The app shows
-   an **8-character pairing code** (e.g. `K7QM-3XRP`), valid for 10 minutes.
+1. The member opens Gymplus on the new phone, signs in, and taps *Device* →
+   **Register this phone**. The app shows an **8-character pairing code**
+   (e.g. `K7QM-3XRP`), valid for 10 minutes. *Show pairing code* makes a new
+   one.
 2. **If they still have the old phone:** they enter the code on the **old**
-   phone (*Approve replacement*). You do nothing.
+   phone (*Device* → *Approve replacement*). You do nothing.
 3. **If the old phone is lost:**
    1. Check their **photo ID in person** against the name on their account.
-   2. In the staff screen, open *Pending devices*, choose their new device,
-      type the pairing code **shown on their new phone**, and tick
-      *Identity verified in person*.
+   2. On the tablet, open *Pending devices*, find their new device, type the
+      pairing code **shown on their new phone**, tick *Identity verified in
+      person*, and tap *Approve device*.
    3. The old phone stops working immediately; the new one is approved.
 
 Rules:
@@ -162,12 +167,23 @@ or of member screens through chat apps. They show member names.
 
 ## 9. Rehearsal script (before go-live)
 
-Ask the engineer to load the rehearsal gyms with
-`npm run db:reset -- --rehearsal`. They are fictional, and the data must
-never be loaded into production. Walk through every row below. Today, the
-engineer drives each step through the API test harness; when the PWA lands,
-the same script runs on real devices. The rehearsal is proven end to end by
-`tests/api/w5-rehearsal-seed.test.ts`.
+Ask the engineer to start the rehearsal system on a laptop with
+`npm run dev` (operations runbook §12). It loads the fictional rehearsal
+gyms, which must never be loaded into production, and prints sign-in links.
+The laptop browser is the tablet (R1 owner link); each extra browser profile
+is one member's phone.
+
+On the laptop, rehearse: opening the desk (§2: register the tablet, choose
+the desk, see the QR and *Live*); a fresh sign-up joining by directory search
+(§3); Nora Nodevice registering her phone and seeing her *Ready* pass; and
+Nora on a second profile as a "new phone" for device recovery from *Pending
+devices* (§5). Scanning a QR needs a real phone camera and the app on HTTPS,
+so join-by-QR and check-in (§4) are rehearsed on the HTTPS staging deployment
+(operations runbook §12) with real phones. The rows below whose result
+depends on a phone the rehearsal data already approved (Rehema, Lukas, Peter,
+Samuel, Robert, Daisy) are walked through by the engineer with the API test
+harness, which proves every row end to end
+(`tests/api/w5-rehearsal-seed.test.ts`); the tablet wording is the same.
 
 | Rehearsal Gym Kololo account | Expected tablet result |
 | --- | --- |

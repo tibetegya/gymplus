@@ -6,13 +6,11 @@ For the design, see [ADR 0005](../adr/0005-w5-pilot-hardening.md). For the
 go/no-go evidence, see [PHASE1_RELEASE_GATE.md](../release/PHASE1_RELEASE_GATE.md).
 
 > **Current state of `main`.** The repository holds the server-side APIs,
-> database, tests and ops scripts. It has **no UI and no HTTP start
-> script**, so there is nothing that serves the APIs to a browser.
-> `npm run` has `lint`, `typecheck`, `test`, `test:unit`, `db:reset`,
-> `db:verify`, `ops` and `leads:purge` only. Every procedure below that needs
-> the member PWA or the reception tablet UI is marked **[needs PWA]**. It can
-> be rehearsed through the APIs and the test harness until the PWA shell
-> exists, but not with real phones.
+> database, tests, ops scripts, and a thin PWA shell (member app and
+> reception tablet screens) served by an HTTP entrypoint: `npm start`
+> (production, §12) and `npm run dev` (local only, §12). The shell has not
+> yet been run against the real Supabase project; every M-* check in the
+> release gate is still pending.
 
 ## 1. Local setup and verification
 
@@ -45,6 +43,11 @@ point it, or any test command, at a production server.
 | `OPS_DATABASE_URL` | operator shell only | Direct connection for `npm run ops`. Use a role that can `set role service_role` |
 | `OPS_ERASURE_LEDGER` | operator shell only | Path of the off-database erasure ledger (JSON lines: auth uuid, ticket ref, time; no names or phones). Keep it on durable storage **outside the database and its dumps**, backed up with the same retention as the ticket tracker, mode 0600. Required by `ops -- erase` and `ops -- erasures` (§6 step 3, §7) |
 | `GOOGLE_PLACES_API_KEY`, `P1_PLACES_LIVE_SIGNOFF` | P1 only | Not needed for the member pilot (P1 is non-blocking) |
+| `GYMPLUS_DATABASE_URL` | server only (`npm start`) | Direct or **session-mode** connection (the reception feed holds one `LISTEN` connection; a transaction pooler breaks it) with a role that can `set role authenticated` / `service_role`. Deliberately not `DATABASE_URL`, which the test commands treat as a disposable server |
+| `SUPABASE_ANON_KEY` | server, **public value** | Sent to browsers via `/config.json` for Supabase Auth sign-in only. Public by design; never put the service-role key here |
+| `APP_ORIGIN` | server | Public HTTPS origin of the PWA (join and check-in QR URLs). `http://` is accepted only for localhost |
+| `TRUSTED_PROXY_HOPS` | server | Number of trusted proxies in front of the app (default 0 = socket peer). Sets `clientAddress` (below, M-CLIENT-ADDRESS) |
+| `PORT`, `HOST`, `METRICS_PORT`, `METRICS_HOST` | server | Defaults `8080`, `0.0.0.0`, `9464`, `127.0.0.1`. Keep the metrics listener off the public network |
 
 Deployment contracts that the code cannot enforce for you:
 
@@ -52,7 +55,11 @@ Deployment contracts that the code cannot enforce for you:
   client address as set by *your* trusted proxy (e.g. the right-most
   `X-Forwarded-For` entry your edge appends). The default is the socket peer,
   which is wrong behind a proxy. When it returns nothing, requests fail closed
-  with `500 client_address_unavailable`.
+  with `500 client_address_unavailable`. `npm start` wires this from
+  `TRUSTED_PROXY_HOPS`: with `N` proxies it takes the `N`-th entry from the
+  right of `X-Forwarded-For`, so entries a client adds on the left are
+  ignored. Each proxy must **append** to the header, not pass a client value
+  through.
 - **`onUnexpectedError`**: pass `obs.unexpectedError('<surface>')` (§5).
   Never `console.error(error)`, because a raw pg error carries row values in
   `detail`.
@@ -376,25 +383,102 @@ adapter or the media inventory. The automated parts run in CI.
       Automated.
 - [ ] No image or video files and no AGPL source in this repository.
       Automated: `exercise-media-boundary.test.ts`.
-- [ ] **[needs PWA]** The catalogue screen shows the "Source" link
-      (`source.modified_source_url` at the deployed commit) and the
-      About/Open-source screen shows the attribution from
-      `THIRD_PARTY_NOTICES.md`. (Manual, M-ATTRIB.)
+- [ ] **[PWA]** Every screen's footer shows *About & source* and *Source*;
+      the Workout screen shows the catalogue attribution; About shows
+      `source.modified_source_url` at the deployed commit and the upstream
+      pin from `THIRD_PARTY_NOTICES.md`. (Manual, M-ATTRIB.)
 
 ## 11. Post-pilot follow-ups (tracked, deliberately not in W5)
 
-1. **W3 PWA shell and flush triggers**:
-   - open `IdbOutboxStore.open({ userKey })` per signed-in user;
-   - call `flush` on `online`, on app start, on a timer and after sign-in;
-   - call `navigator.storage.persist()`;
-   - mount the APIs with `instrumentApi` and the real `clientAddress`.
-
-   Until this exists, the browser pilot cannot run.
-2. An explicitly scoped HTTP entrypoint (or Next.js route handlers) and its
-   deployment, including the internal `/metrics` endpoint and log shipping.
+1. **W3 PWA shell and flush triggers**: **built** (`src/web/`, §12). It opens
+   `IdbOutboxStore` per signed-in user, flushes on `online`, app start, a 60 s
+   timer and after sign-in, and requests `navigator.storage.persist()`.
+   Still to do on real phones: M-OFFLINE and M-OUTBOX-TRIGGERS.
+2. HTTP entrypoint: **built** (`npm start`, §12): all APIs behind
+   `instrumentApi`, the SSE stream behind `instrumentStream`, `clientAddress`
+   from `TRUSTED_PROXY_HOPS`, and `/metrics` on a loopback-only listener.
+   Still to do: the deployment itself, log shipping and alerts (M-OBS-WIRING).
 3. Revoke W1's direct `device_registrations` INSERT grant once the PWA is the
    only client (ADR 0002/0005).
 4. Upgrade the device credential to a public-key digest with signed
    challenges (ADR 0004).
 5. Schedule `npm run ops -- purge` (host cron, or pg_cron like P1) and
    automate the monthly restore drill.
+
+## 12. Running the app (PWA and HTTP entrypoint)
+
+One Node process serves everything; there is no build step. Node strips the
+TypeScript types of `src/web/**` and `src/domain/**` (client-safe by lint rule)
+and serves them as ES modules. Nothing under `src/server/**` is ever served
+(`tests/api/http-entrypoint.test.ts`).
+
+| Path | What |
+| --- | --- |
+| `/`, `/join`, `/check-in`, `/reception`, `/about` | The PWA shell (strict CSP, no inline script) |
+| `/app/web/*.ts`, `/app/domain/*.ts`, `/sw.js`, `/vendor/qrcode.mjs`, `/app.css`, `/manifest.webmanifest` | Client modules, service worker, QR encoder (MIT), styles |
+| `/config.json` | Public values only: Supabase URL and anon key |
+| `/api/*` | W2/W3/W4 APIs behind `instrumentApi`; `GET /api/reception/stream` behind `instrumentStream` |
+| `METRICS_HOST:METRICS_PORT` `/metrics`, `/healthz` | **Separate listener**, loopback by default (M-OBS-WIRING) |
+
+The member opens a join or check-in QR with the phone camera; the token or
+challenge travels in the URL fragment, is read once and removed from the
+address bar. The reception tablet is the same app: a staff account on a
+trusted device sees *Reception*, *Pending devices* and (owner/admin) *Join QR*.
+
+### Local run (no Supabase needed)
+
+```sh
+npm ci
+npm run dev      # PORT=8080 by default
+```
+
+`npm run dev` creates a fresh `gymplus_dev` database (docker
+`postgres:16-alpine`, or the `$DATABASE_URL` server) with the migrations, the
+fixture and the rehearsal seed, starts the real app with a two-exercise static
+catalogue, and prints sign-in links for three rehearsal identities: the R1
+owner (use as the reception tablet), Nora, an R1 member with a plan and no
+device yet, and a fresh sign-up with no gym. The other rehearsal identities
+own seeded device secrets that a browser cannot (and must not be able to)
+import, so in a browser they would only show *device pending*. Open each link in its own browser profile (one profile = one phone).
+Auth is a random per-run signing key standing in for Supabase, so the SMS/email
+sign-in form does not work locally, and nothing done with `npm run dev`
+counts towards any M-* check. Ctrl-C stops the server and the container.
+
+### Pilot deployment on the real Supabase project (manual, M-* pending)
+
+1. Deploy the database (§3) and record M-DEPLOY.
+2. In Supabase Auth: enable phone (SMS provider) and/or email one-time codes;
+   set the Site URL to `APP_ORIGIN`. Prefer asymmetric JWT signing keys, then
+   leave `SUPABASE_JWT_SECRET` unset (M-SECRETS).
+3. Run the openGym fork service (§10) and set `OPENGYM_FORK_URL` to it.
+4. On the app host (Node ≥ 22.18, `npm ci --omit=dev`), set:
+
+   ```sh
+   GYMPLUS_DATABASE_URL=postgres://...      # direct/session connection, see §2
+   SUPABASE_URL=https://<ref>.supabase.co
+   SUPABASE_ANON_KEY=<anon key>             # public
+   GYMPLUS_PASS_KEY=<>= 32 random chars>    # server only
+   APP_ORIGIN=https://<pilot domain>
+   TRUSTED_PROXY_HOPS=1                     # one TLS proxy that appends X-Forwarded-For
+   OPENGYM_FORK_URL=http://opengym.internal:8080
+   npm start
+   ```
+
+   `npm start` fails fast on a missing value. Put it behind an HTTPS proxy
+   (service workers, WebCrypto and camera links need HTTPS) that appends
+   `X-Forwarded-For` and keeps `/api/reception/stream` unbuffered with a read
+   timeout above 1 hour (or let the tablet reconnect). Logs are JSON lines on
+   stdout: ship them (M-OBS-WIRING). Scrape `/metrics` from the private
+   network only.
+5. Check M-CLIENT-ADDRESS: from a phone on mobile data, run 31 directory
+   searches within a minute (`directory_ip`: 30 per 60 s); the 31st gets
+   `429`, while a phone on a different network is still answered.
+6. Owner: sign in, *Device* → *Register this phone* on the reception tablet,
+   *Reception* → create/choose the desk, *Join QR* → print the poster.
+7. Run the release-gate manual checks in order: M-THEME, M-ATTRIB, M-OFFLINE,
+   M-OUTBOX-TRIGGERS, M-PILOT-JOURNEY, then the receptionist rehearsal
+   (M-REHEARSAL, receptionist runbook §9): the laptop part on `npm run dev`,
+   the QR and check-in part on a staging deployment with real test accounts
+   (the rehearsal seed's identities cannot receive sign-in codes, and the
+   seed never goes to production). Record each date and sign-off in the gate.
+

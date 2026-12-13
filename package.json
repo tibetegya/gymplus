@@ -2,13 +2,15 @@
   "name": "gymplus",
   "version": "0.1.0",
   "private": true,
-  "description": "Gymplus multi-tenant Gym OS: W1 identity/tenancy/RLS/entitlements/audit foundation, W2 member onboarding, W3 workouts with offline sync, W4 reception access and W5 pilot hardening",
+  "description": "Gymplus multi-tenant Gym OS: W1 identity/tenancy/RLS/entitlements/audit foundation, W2 member onboarding, W3 workouts with offline sync, W4 reception access, W5 pilot hardening, and the Phase 1 PWA shell with its HTTP entrypoint",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
+    "start": "node src/server/main.ts",
+    "dev": "node scripts/dev.ts",
     "lint": "eslint . && tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.ts",
@@ -28,6 +30,7 @@
     "typescript-eslint": "^8.75.0"
   },
   "dependencies": {
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "qrcode-generator": "2.0.4"
   }
 }
