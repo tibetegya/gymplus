@@ -128,8 +128,21 @@ the shape Neon advises against for new work. The long-running Node server keeps 
 
 - `npm run lint`, `npm test` (512 tests; browser smoke in CI with `REQUIRE_BROWSER_SMOKE=1`),
   `npm run db:verify` on local postgres:16-alpine.
-- The same `npm test` and `db:verify` with `DATABASE_URL` = the Neon **dev branch**
-  (`supabase-to-neon`, branched from `main`, linked with `--no-env-pull`).
+- CI (GitHub Actions, postgres:16 service, headless Chrome required): 514/514 tests,
+  `db:verify` OK. One earlier CI run had a single unexplained "unexpected API error"
+  in `tests/api/w5-concurrency.test.ts` that did not recur in CI or in repeated
+  local runs; that test now names the error if it ever happens again.
+- The same `npm test` with `DATABASE_URL` = the Neon **dev branch** (`supabase-to-neon`,
+  branched from `main`, linked with `--no-env-pull`), run from a workstation about
+  170 ms RTT from `eu-central-1`. It ran into the 25-minute cap. Every suite passed
+  except (a) the realtime-feed tests that require delivery within 3 s of a
+  multi-query check-in (LISTEN/NOTIFY itself was measured at one RTT on the branch,
+  and the SSE-over-HTTP feed test **passed**), and (b) the lock-interleaving test that
+  needs superuser `SET deadlock_timeout`, which Neon does not grant. Neither is a
+  behaviour difference. The production app runs next to the database, not 170 ms away.
+- `npm run db:verify` with `DATABASE_URL` = the Neon dev branch: `result: OK`
+  (per-migration build, `pg_dump`/`pg_restore` round trip, equal digests; erasure
+  survives the restore after ledger replay: `check_in: denied:membership_inactive`).
 - `npm run neon:smoke` against that branch's `neondb` (real Neon Auth, no shim, no seeds):
   migrations apply in order; roles are NOLOGIN and only `service_role` bypasses RLS;
   every public table has RLS; no publication; anon reads no gyms; `register_identity`
