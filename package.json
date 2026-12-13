@@ -19,7 +19,8 @@
     "db:verify": "node scripts/db-verify.ts",
     "ops": "node scripts/ops.ts",
     "leads:purge": "node scripts/purge-lead-cache.ts",
-    "neon:smoke": "node scripts/neon-smoke.ts"
+    "neon:smoke": "node scripts/neon-smoke.ts",
+    "neon:cutover-preflight": "node scripts/neon-cutover-preflight.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

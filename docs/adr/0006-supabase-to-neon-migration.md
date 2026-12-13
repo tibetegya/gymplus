@@ -191,6 +191,11 @@ the shape Neon advises against for new work. The long-running Node server keeps 
 
 ## 9. Cutover plan and exact next actions (production stays BLOCKED)
 
+The executable version of this plan, with owners, evidence, go/no-go gates,
+rollback checkpoints and the env-only `npm run neon:cutover-preflight`, is
+[NEON_CUTOVER_PREP.md](../runbooks/NEON_CUTOVER_PREP.md). The role in step 3 is
+`db/ops/gymplus_app_role.sql`.
+
 User IDs and password hashes are **not portable**. Supabase Auth ids are not Neon
 Auth ids, and Gymplus never had passwords. Pilot go-live never happened (every M-*
 row is unsigned), so the plan is **re-authentication, not identity migration**:
