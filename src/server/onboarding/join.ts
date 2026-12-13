@@ -57,6 +57,14 @@ export async function joinGym(pool: Pool, userId: string, request: JoinRequest):
       }
       if (!gym) throw new InvalidJoinTokenError('gym_inactive', gymId);
 
+      // W5: take the per-member lock shared with erase_member_personal_data()
+      // before touching memberships. If an erasure committed first we see its
+      // tombstone and refuse; if this join commits first, the waiting erasure
+      // sees and ends the membership created here. Either order leaves an
+      // erased person with no active membership.
+      const lock = await c.query<{ erased: boolean }>('select private.lock_member($1) as erased', [userId]);
+      if (lock.rows[0]?.erased) throw new OnboardingError(403, 'account_erased');
+
       // The authenticated identity must exist in Supabase Auth: the profiles ->
       // auth.users foreign key rejects a validly signed token for a deleted user.
       try {
@@ -81,8 +89,20 @@ export async function joinGym(pool: Pool, userId: string, request: JoinRequest):
            returning role`,
           [gymId, userId],
         );
-        if (inserted.rowCount === 0) throw new OnboardingError(409, 'join_conflict_retry');
-        outcome = 'joined';
+        if (inserted.rowCount === 0) {
+          // W5: a concurrent join by the same user (double tap, two tabs) committed
+          // first. ON CONFLICT waited for it, so a fresh READ COMMITTED snapshot sees
+          // that row: answer like a retry (idempotent) instead of a 409.
+          const raced = await c.query<{ status: MembershipStatus; role: GymRole }>(
+            `select status, role from public.gym_memberships where gym_id = $1 and user_id = $2`,
+            [gymId, userId],
+          );
+          if (raced.rows[0]?.status !== 'active') throw new OnboardingError(409, 'join_conflict_retry');
+          role = raced.rows[0].role;
+          outcome = 'already_member';
+        } else {
+          outcome = 'joined';
+        }
       } else if (current.status === 'invited') {
         // Server activation of the caller's OWN invitation (W1 contract).
         await c.query(`update public.gym_memberships set status = 'active' where id = $1`, [current.id]);

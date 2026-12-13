@@ -39,6 +39,9 @@ import {
   assertAccessNotLockedOut, DEFAULT_ACCESS_LIMITS, enforceAccessLimit, recordAccessFailure, type AccessLimits,
 } from './rate-limit.ts';
 
+/** The one node:http route of the access API (served by streamHandler, not by the request handler). */
+export const RECEPTION_STREAM_ROUTE = 'GET /api/reception/stream';
+
 export interface AccessApiDeps {
   pool: Pool;
   verifier: AuthVerifier;
@@ -263,14 +266,25 @@ export function createAccessApi(deps: AccessApiDeps): AccessApi {
 
   const streamHandler = (feed: ReceptionFeed, options?: StreamOptions) =>
     serveReceptionStream(feed, async (req: IncomingMessage) => {
-      const url = new URL(req.url ?? '/', 'http://localhost');
-      const headers: Record<string, string | undefined> = {};
-      for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
-      const { userId, scope } = await authorizeTablet({ method: 'GET', path: url.pathname, headers, remoteAddress: req.socket.remoteAddress });
-      const raw = url.searchParams.get('desk_ref');
-      const desk = raw ? deskRef(raw) : null;
-      if (raw && !desk) throw new OnboardingError(400, 'invalid_field');
-      return { userId, gymId: scope.gymId, deskId: desk };
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        // W5: serve only the declared route, so the handler cannot be mounted
+        // under an unreviewed path or method.
+        if (`${(req.method ?? '').toUpperCase()} ${url.pathname}` !== RECEPTION_STREAM_ROUTE) throw new OnboardingError(404, 'not_found');
+        const headers: Record<string, string | undefined> = {};
+        for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
+        const { userId, scope } = await authorizeTablet({ method: 'GET', path: url.pathname, headers, remoteAddress: req.socket.remoteAddress });
+        const raw = url.searchParams.get('desk_ref');
+        const desk = raw ? deskRef(raw) : null;
+        if (raw && !desk) throw new OnboardingError(400, 'invalid_field');
+        return { userId, gymId: scope.gymId, deskId: desk };
+      } catch (error) {
+        // W5: same error contract as the request routes (specific 401/403 codes;
+        // an unexpected failure is a reported 500, never a silent 403).
+        const res = errorResponse(error);
+        if (res.status === 500) deps.onUnexpectedError?.(error);
+        throw new OnboardingError(res.status, (res.body as { error: string }).error);
+      }
     }, options);
 
   return Object.assign(handle, { authorizeTablet, streamHandler });
