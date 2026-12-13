@@ -501,13 +501,16 @@ that branch; localhost origins are trusted by default on dev branches). Ctrl-C s
 
 ### Pilot deployment on Neon (manual, M-* pending; cutover BLOCKED, ADR 0006 §9)
 
+Follow [NEON_CUTOVER_PREP.md](NEON_CUTOVER_PREP.md) for the ordered plan, owners,
+go/no-go gates and rollback checkpoints; the steps below are its deploy detail.
+
 1. Owner decision on sign-in (email-only vs phone linking vs self-managed
    Better Auth) recorded in M-NEON-AUTH. **SMS sign-in does not exist on
    Managed Neon Auth**; the PWA currently offers email codes only.
 2. Neon Auth on the production branch (§2 "Neon Auth"): custom SMTP, the
    production origin as a trusted domain, localhost disabled. Deploy the
    database (§3) and record M-DEPLOY. Create the `gymplus_app` runtime role
-   (ADR 0006 §9 step 3).
+   (ADR 0006 §9 step 3; `db/ops/gymplus_app_role.sql`).
 3. Run the openGym fork service (§10) and set `OPENGYM_FORK_URL` to it.
 4. On the app host (Node ≥ 22.18, `npm ci --omit=dev`), set:
 

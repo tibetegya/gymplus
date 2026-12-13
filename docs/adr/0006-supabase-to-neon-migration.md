@@ -191,6 +191,11 @@ the shape Neon advises against for new work. The long-running Node server keeps 
 
 ## 9. Cutover plan and exact next actions (production stays BLOCKED)
 
+The executable version of this plan, with owners, evidence, go/no-go gates,
+rollback checkpoints and the env-only `npm run neon:cutover-preflight`, is
+[NEON_CUTOVER_PREP.md](../runbooks/NEON_CUTOVER_PREP.md). The role in step 3 is
+`db/ops/gymplus_app_role.sql`.
+
 User IDs and password hashes are **not portable**. Supabase Auth ids are not Neon
 Auth ids, and Gymplus never had passwords. Pilot go-live never happened (every M-*
 row is unsigned), so the plan is **re-authentication, not identity migration**:
@@ -210,9 +215,11 @@ row is unsigned), so the plan is **re-authentication, not identity migration**:
    `npm run neon:smoke` there, review `neon diff`, then apply to production.
    **Rollback**: before applying, note the production branch's current LSN/time
    (`neon branches get main`); if the apply or the post-apply smoke fails, restore
-   the branch to that point (`neon branches restore main ^self@<timestamp>`, which
-   keeps a backup branch) instead of hand-written down-migrations, then keep the old
-   build serving until the cause is fixed on a child branch.
+   the branch to that point instead of hand-written down-migrations:
+   `neon branches restore main ^self@<timestamp> --preserve-under-name main_pre_rollback_<YYYYMMDD>`
+   (the flag is mandatory for `^self` and keeps the pre-rollback state as that
+   backup branch). Then keep the old build serving until the cause is fixed on a
+   child branch.
 5. If any Supabase data must survive (only if pilot rehearsal data was entered there):
    export `public`/`private` from Supabase with `pg_dump --data-only`, map each old
    Supabase user id to the new Neon Auth id **after** the person signs in once
