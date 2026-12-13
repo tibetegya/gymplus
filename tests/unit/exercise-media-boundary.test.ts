@@ -137,7 +137,7 @@ describe('repository boundary', () => {
   });
 
   test('no openGym (AGPL) source is vendored into the proprietary core', () => {
-    for (const f of files(root).filter((f) => /^(src|scripts|supabase)\//.test(f))) {
+    for (const f of files(root).filter((f) => /^(src|scripts|db)\//.test(f))) {
       const text = readFileSync(join(root, f), 'utf8');
       assert.doesNotMatch(text, /GNU Affero General Public License|SPDX-License-Identifier:\s*AGPL/i, `${f} looks like AGPL source`);
       assert.doesNotMatch(text, /from ['"](?!\.)[^'"]*opengym[^'"]*['"]|require\(['"](?!\.)[^'"]*opengym/i, `${f} imports an openGym package`);

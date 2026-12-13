@@ -7,7 +7,7 @@ import type { CheckInResult } from '../../src/domain/access.ts';
 import { eraseMemberPersonalData } from '../../src/server/ops.ts';
 import { DESK_A } from '../helpers/access.ts';
 import { U } from '../helpers/db.ts';
-import { createUser, freshDatabase, newDeviceSecret, SLUG_A, SLUG_B } from '../helpers/onboarding.ts';
+import { createUser, freshDatabase, newDeviceSecret, registerIdentity, SLUG_A, SLUG_B } from '../helpers/onboarding.ts';
 import { idem, pilotHarness } from '../helpers/pilot.ts';
 
 const pool = await freshDatabase();
@@ -49,6 +49,7 @@ describe('double taps and parallel tabs', () => {
     // returning visitor). A brand-new profile insert happens to serialise the
     // race; an existing profile does not.
     const userId = await createUser(pool, 'w5double');
+    await registerIdentity(pool, userId);
     await pool.query(`insert into public.profiles (id, full_name) values ($1, 'Double Tap')`, [userId]);
     const qr = await token();
     const results = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/join', { as: userId, body: { via: 'qr', token: qr } })));
@@ -112,7 +113,7 @@ describe('erasure versus live access', () => {
     assert.equal((await call('GET', '/api/me/pass', { as: m.userId, gym: SLUG_A, device: m.device })).status, 403);
     const feed = (await call('GET', '/api/reception/events', { as: U.staffA, gym: SLUG_A, device: tablet })).body as { events: { memberDisplayName: string | null }[] };
     assert.ok(feed.events.every((e) => e.memberDisplayName !== 'Erin P.'), 'the erased member is no longer named on the tablet');
-    assert.equal(h.unexpected.length, 0);
+    assert.equal(h.unexpected.length, 0, h.unexpected.map(String).join('; '));
   });
 });
 
@@ -176,6 +177,6 @@ describe('erasure versus a new join (shared per-member lock)', () => {
       assert.ok(join.status === 201 || (join.status === 403 && (join.body as { error: string }).error === 'account_erased'), JSON.stringify(join.body));
       assert.equal(await activeMemberships(m.userId), 0, `round ${round}: ${key}`);
     }
-    assert.equal(h.unexpected.length, 0, [...outcomes].join(','));
+    assert.equal(h.unexpected.length, 0, `${[...outcomes].join(',')} ${h.unexpected.map(String).join('; ')}`);
   });
 });

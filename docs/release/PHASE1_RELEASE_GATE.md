@@ -1,7 +1,9 @@
 # Phase 1 release gate: thin member pilot
 
-> **Pilot go-live: BLOCKED.** All 15 manual checks (M-*) are unexecuted
-> against a real Supabase project. The PWA shell and the HTTP entrypoint
+> **Pilot go-live: BLOCKED.** All 17 manual checks (M-*) are unexecuted
+> against the production Neon branch. The platform moved from Supabase to
+> Neon (ADR 0006); production cutover is itself blocked on M-NEON-AUTH (owner
+> decision: Managed Neon Auth has no SMS sign-in) and M-NEON-CUTOVER. The PWA shell and the HTTP entrypoint
 > (`npm start`) now exist, so every M-* row can be executed (see "Running the
 > manual checks" below), but none has been. The automated evidence below is
 > not a go-live approval. Go-live needs every M-* row executed, dated and
@@ -25,8 +27,9 @@ Every criterion of every Phase 1 issue must have a row.
 | --- | --- |
 | **Pilot go-live** | **BLOCKED** (see the headline above) |
 | Server, database, security tests, observability, ops scripts, runbooks | Ready for the manual checks. All automated rows below pass in CI. This is not a go-live verdict |
-| PWA shell and HTTP entrypoint | **Built, not yet run against real Supabase.** `npm start` serves the APIs, the reception SSE stream and the member/reception PWA ([OPERATIONS.md §12](../runbooks/OPERATIONS.md#12-running-the-app-pwa-and-http-entrypoint)). Covered locally and in CI by `tests/api/http-entrypoint.test.ts`, `tests/unit/pwa-shell.test.ts` and the headless-Chrome `tests/browser/pwa-smoke.test.ts`. Rows marked **[PWA]** are now executable on real phones |
-| Manual checks M-* | **Go-live blockers.** All 15 are unexecuted. Each has a named owner and empty date fields (table at the end) |
+| Neon platform (ADR 0006) | **Staged, cutover BLOCKED.** On a fresh Neon dev branch with Neon Auth: `npm run neon:smoke` (migrations, roles, RLS, identity registration) and `npm run db:verify` pass, and live Neon Auth tokens were checked against the server verifier (ADR 0006 §8). `npm test` against Neon passes except the latency-bound realtime budgets and one superuser-only test (ADR 0006 §8); the full suite is green on local Postgres and in CI. Production branch not touched. Email OTP only; SMS sign-in needs an owner decision (M-NEON-AUTH) |
+| PWA shell and HTTP entrypoint | **Built, not yet run against the production Neon branch.** `npm start` serves the APIs, the reception SSE stream and the member/reception PWA ([OPERATIONS.md §12](../runbooks/OPERATIONS.md#12-running-the-app-pwa-and-http-entrypoint)). Covered locally and in CI by `tests/api/http-entrypoint.test.ts`, `tests/unit/pwa-shell.test.ts` and the headless-Chrome `tests/browser/pwa-smoke.test.ts`. Rows marked **[PWA]** are now executable on real phones |
+| Manual checks M-* | **Go-live blockers.** All 17 are unexecuted. Each has a named owner and empty date fields (table at the end) |
 
 ## How to produce the evidence
 
@@ -35,6 +38,7 @@ npm ci
 npm run lint       # eslint + tsc --noEmit
 npm test           # shim + migrations + fixture seeds on fresh PostgreSQL 16, then every test
 npm run db:verify  # per-migration build from empty + pg_dump/pg_restore round trip; JSON report
+NEON_SMOKE_DATABASE_URL=... npm run neon:smoke  # real migrations + Neon Auth on a Neon dev branch (not CI: needs Neon credentials)
 ```
 
 Local evidence when this gate was written (Node 24.13, Docker postgres:16-alpine):
@@ -47,8 +51,8 @@ Local evidence when this gate was written (Node 24.13, Docker postgres:16-alpine
   - Six migrations applied one by one from empty.
   - 25 tables and 215 rows compared after restore.
   - The schema digest is equal. It covers policies, RLS flags, relation and
-    column grants, triggers, functions, constraints, indexes and the Realtime
-    publication.
+    column grants, triggers, functions, constraints, indexes and (before
+    ADR 0006) the Realtime publication.
   - The restored `audit_events` and `reception_events` are still
     append-only, and pilot metrics are equal.
   - **Erasure survives the restore.** A rehearsal member is erased on the
@@ -131,29 +135,31 @@ means not done.
 
 | ID | Check | Accountable owner | Performed by | Executed on | Signed off (name, date) | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| M-DEPLOY | Migrations applied in order to the real Supabase project; OPERATIONS §3 catalog queries return the pinned results; shim, fixture and rehearsal seeds **not** applied | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-DEPLOY | Migrations applied in order to the production Neon branch (after a child-branch rehearsal with `npm run neon:smoke`); OPERATIONS §3 catalog queries return the pinned results; shim, fixture and rehearsal seeds **not** applied | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-CLIENT-ADDRESS | `clientAddress` returns the proxy-established client IP for every API | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
-| M-SECRETS | `SUPABASE_JWT_SECRET` removed once asymmetric keys are active; `GYMPLUS_PASS_KEY` ≥ 32 random chars; service-role key server-only; `OPS_ERASURE_LEDGER` location set up outside the database | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
-| M-REALTIME | A staff session receives `reception_events` via Supabase Realtime on the real project; a member session receives nothing | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-SECRETS | No `SUPABASE_*` variable in any environment; `GYMPLUS_DATABASE_URL` uses the least-privilege `gymplus_app` role (not `neondb_owner`) and is server-only; `GYMPLUS_PASS_KEY` ≥ 32 random chars; no Neon connection string in the repo, CI logs or tickets; `OPS_ERASURE_LEDGER` location set up outside the database | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
+| M-REALTIME | On the deployed app (direct Neon endpoint), a staff tablet receives `reception_events` over the SSE stream within seconds; a member session cannot open the stream | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-AGPL | Deployed fork `meta` reports the pinned upstream commit, the canonical fork URL and a **public** `source_commit`; fork keeps LICENSE/NOTICE; no Gym visual media in its history (OPERATIONS §10) | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-ATTRIB | **[PWA]** "Source" link and About/Open-source attribution visible in the app | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
 | M-BACKUP | Backup schedule, PITR availability, RPO/RTO targets and storage confirmed. One restore drill into a scratch database, **including §6 step 3 (erasure ledger replay + verify exit 0)**, done (OPERATIONS §6) | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-RETENTION | Evidence/finance retention period for ledgers decided; `npm run ops -- purge` scheduled | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
-| M-ERASE | Owner accepts the erasure position (identity removed, pseudonymous ledgers kept, dumps age out within 30 days, ledger replayed on every restore) and the Auth-identity step | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
+| M-ERASE | Owner accepts the erasure position (identity removed, pseudonymous ledgers kept, dumps age out within 30 days, ledger replayed on every restore) and the Neon Auth identity step (`neon neon-auth user delete`, re-done after every restore) | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
 | M-OBS-WIRING | Logs shipped from stdout; `/metrics` internal-only; alerts from OPERATIONS §5 configured | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-REHEARSAL | Receptionist and manager complete the runbook §9 rehearsal on real devices (tablet + phones) | `tibetegya` | Pilot gym manager (name recorded at sign-off) | pending | pending | **Go-live blocker** |
 | M-THEME | **[PWA]** Both rehearsal gyms render their own theme on a phone | `tibetegya` | Product owner | pending | pending | **Go-live blocker** |
 | M-OFFLINE | **[PWA]** Airplane-mode workout on a real phone syncs once after reconnect | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-OUTBOX-TRIGGERS | **[PWA]** On a real phone, the PWA flushes on `online`, app start, the 60 s timer and after sign-in, and requests `navigator.storage.persist()` (wired in `src/web/sync.ts`; verify on the deployed app) | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 | M-PILOT-JOURNEY | **[PWA]** One real member completes join → device → workout → check-in at the pilot desk | `tibetegya` | Pilot gym manager with the engineer | pending | pending | **Go-live blocker** |
+| M-NEON-AUTH | Owner decides sign-in (email-only, email + linked phone with an SMS webhook, or self-managed Better Auth; ADR 0006 §5); production branch has custom SMTP, the production origin as a trusted domain, localhost disabled, **email/password sign-in disabled** (`neon neon-auth config email-password get` shows Enabled false; `npm run neon:smoke` prints no WARN), Data API off; email OTP sign-in, reload, 15-minute token refresh and sign-out verified on the pilot's Android and iOS phones (partitioned cookie) | `tibetegya` | Product owner with the engineer | pending | pending | **Go-live blocker** |
+| M-NEON-CUTOVER | ADR 0006 §9 executed: `gymplus_app` role created; Supabase data either intentionally discarded or migrated with an operator-verified old-id → new-id map; every phone's outbox empty before switch; all `SUPABASE_*` removed; Supabase project decommissioned only after the retention window | `tibetegya` | Engineer on deploy | pending | pending | **Go-live blocker** |
 
 ## Running the manual checks
 
 Exact steps live in [OPERATIONS.md §12](../runbooks/OPERATIONS.md#12-running-the-app-pwa-and-http-entrypoint)
-(deploy and configure `npm start` against the real Supabase project) and the
+(deploy and configure `npm start` against the production Neon branch) and the
 [receptionist runbook §9](../runbooks/RECEPTIONIST_PILOT_RUNBOOK.md#9-rehearsal-script-before-go-live).
 Run them on the real project, never against the local `npm run dev` stand-in:
-`npm run dev` replaces Supabase Auth with a throwaway signing key and cannot
+`npm run dev` replaces Neon Auth with a throwaway signing key and cannot
 sign off any M-* row.
 
 | Check | How, once `npm start` is deployed behind HTTPS |
@@ -162,8 +168,9 @@ sign off any M-* row.
 | **M-OFFLINE** | Phone: Workout → Start workout → Log set; airplane mode; Log set (badge *pending*); close and reopen the app (it loads from the service worker); airplane mode off; the badge turns *synced*; ops metrics show the set once |
 | **M-OUTBOX-TRIGGERS** | As M-OFFLINE, plus: reopen the app online (start trigger), sign out and in (sign-in trigger), wait 60 s with a pending set while online but with the API blocked by the proxy (timer). In the browser devtools, `navigator.storage.persisted()` is `true` on an installed PWA |
 | **M-ATTRIB** | The footer shows *About & source* and *Source* on every screen; the Workout screen shows the openGym attribution; About lists the fork URL and served commit |
-| **M-PILOT-JOURNEY** | One real member: wall QR (owner: *Join QR* tab) → sign in by SMS code → join → *Register this phone* → log a workout → scan the desk QR with the phone camera → *Checked in* on the phone and on the tablet |
-| **M-REALTIME** | Not used by this shell (it uses the self-hosted SSE stream). Still required by the gate: subscribe a staff session to `reception_events` via Supabase Realtime on the real project and confirm a member session receives nothing |
+| **M-PILOT-JOURNEY** | One real member: wall QR (owner: *Join QR* tab) → sign in by email code (or the M-NEON-AUTH choice) → join → *Register this phone* → log a workout → scan the desk QR with the phone camera → *Checked in* on the phone and on the tablet |
+| **M-REALTIME** | Open *Reception* on the tablet, check a member in at the desk, and see the row appear without reloading; sign in as a member and confirm `/api/reception/stream` answers 403 |
+| **M-NEON-AUTH** | On each pilot phone: enter email → receive code (custom SMTP sender) → signed in; reload (still signed in); wait > 15 min and use the app (token refreshed); sign out (Neon Auth session ended, `/token` → 401) |
 
 ## Out of scope (unchanged)
 

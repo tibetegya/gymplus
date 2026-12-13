@@ -15,7 +15,7 @@ thin member pilot and for W2–W5:
 - The member pilot needs no Places configuration: `GOOGLE_PLACES_API_KEY` and
   `P1_PLACES_LIVE_SIGNOFF` are read only by `src/server/leads/live-gate.ts`, never by
   `loadServerEnv()`.
-- The migration `supabase/migrations/20261211010000_p1_sales_leads.sql` only creates objects in
+- The migration `db/migrations/20261211010000_p1_sales_leads.sql` only creates objects in
   schema `sales`. It can be deferred or rolled back (`drop schema sales cascade`, plus
   `select cron.unschedule('p1-purge-lead-place-cache')` if scheduled) without touching member data.
   W1 behaviour is unchanged; the single shared contract is read-only reuse of W1's

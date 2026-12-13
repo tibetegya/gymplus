@@ -13,15 +13,19 @@ check-in) and W5 (hardening) build on — without building those units.
 
 ## Decision
 
+> Platform superseded by [ADR 0006](0006-supabase-to-neon-migration.md) (Neon; Supabase
+> wording below is historical). Tenancy, RLS and the request roles are unchanged.
+
 1. **Database-first, Supabase-native layout.**
-   - `supabase/migrations/` — plain SQL migrations, applied in filename order
-     (compatible with `supabase db push` / `supabase migration up`).
-   - `supabase/seed/two_gyms.sql` — reproducible two-tenant fixture with fixed
+   - `db/migrations/` — plain SQL migrations, applied in filename order
+     (applied with `psql`/`neon:smoke` since ADR 0006).
+   - `db/seed/two_gyms.sql` — reproducible two-tenant fixture with fixed
      UUIDs and dates relative to `current_date`.
-   - `supabase/tests/supabase_shim.sql` — test-only stand-in for Supabase's
+   - `db/tests/test_shim.sql` — test-only stand-in for Supabase's
      `anon` / `authenticated` / `service_role` roles, `auth.users` and
      `auth.uid()` / `auth.role()` / `auth.jwt()` (same `request.jwt.claims`
-     GUC that PostgREST sets). It is never applied to a real Supabase project.
+     GUC). Since ADR 0006 it also stands in for Neon Auth's `neon_auth` tables.
+     It is never applied to a real database.
 2. **Postgres RLS is the enforcement point.** Application code never filters
    by a client-supplied `gym_id` to enforce isolation; it only selects among the
    tenants that `gym_memberships` already grants (`src/server/tenant-scope.ts`).

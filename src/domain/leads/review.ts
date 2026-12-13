@@ -1,6 +1,6 @@
 // Human review state for sales leads. Mirrors sales.lead_review_status and
 // sales.is_allowed_review_transition() in
-// supabase/migrations/*_p1_sales_leads.sql (tests/db/leads-pipeline.test.ts
+// db/migrations/*_p1_sales_leads.sql (tests/db/leads-pipeline.test.ts
 // fails if they drift). There is no "contacted" state: P1 never sends outreach,
 // and "approved" only means a human judged the lead worth a manual follow-up.
 // Review state is sales data, never a gym/member authorization grant.

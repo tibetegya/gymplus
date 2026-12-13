@@ -38,7 +38,7 @@ test('every cited test file exists and every quoted test title appears in it', (
   assert.ok(cited >= 60, `only ${cited} test titles cited`);
 });
 
-test('the PWA shell and HTTP entrypoint exist, the docs say how to run them, and say they are not yet proven on real Supabase', () => {
+test('the PWA shell and HTTP entrypoint exist, the docs say how to run them, and say they are not yet proven on the production Neon branch', () => {
   const scripts = JSON.parse(read('package.json')).scripts as Record<string, string>;
   assert.equal(scripts.start, 'node src/server/main.ts');
   assert.equal(scripts.dev, 'node scripts/dev.ts');
@@ -50,10 +50,11 @@ test('the PWA shell and HTTP entrypoint exist, the docs say how to run them, and
     assert.doesNotMatch(flat(doc), /no UI and no HTTP start script|not built yet|needs PWA/, 'stale "no PWA" wording');
   }
   assert.match(ops, /## 12\. Running the app \(PWA and HTTP entrypoint\)/);
-  for (const step of ['npm run dev', 'npm start', 'GYMPLUS_DATABASE_URL', 'SUPABASE_ANON_KEY', 'APP_ORIGIN', 'TRUSTED_PROXY_HOPS', 'METRICS_PORT']) {
+  for (const step of ['npm run dev', 'npm start', 'GYMPLUS_DATABASE_URL', 'NEON_AUTH_BASE_URL', 'APP_ORIGIN', 'TRUSTED_PROXY_HOPS', 'METRICS_PORT']) {
     assert.ok(ops.includes(step), `OPERATIONS §12 lacks ${step}`);
   }
-  assert.match(flat(gate), /not yet run against real Supabase/);
+  assert.match(flat(gate), /not yet run against the production Neon branch/);
+  assert.match(flat(gate), /production cutover is itself blocked on M-NEON-AUTH/);
   assert.match(flat(reception), /not yet been run on the real pilot system/);
 });
 
@@ -70,7 +71,7 @@ test('the gate opens with an explicit "Pilot go-live: BLOCKED" headline while an
 
 test('every manual check has a named owner and dated execution and sign-off fields, and every cited M-* check exists', () => {
   const rows = gate.split('\n').filter((l) => /^\| M-[A-Z-]+ \|/.test(l));
-  assert.equal(rows.length, 15);
+  assert.equal(rows.length, 17);
   const ids = rows.map((l) => l.split('|')[1]!.trim());
   for (const row of rows) {
     const cells = row.split('|').slice(1, -1).map((c) => c.trim());
@@ -105,4 +106,16 @@ test('the operational checklist pins the published openGym fork and the media in
   const pin = JSON.parse(read('docs/licensing/opengym.pin.json'));
   assert.ok(ops.includes(pin.commit) && ops.includes(pin.fork.repository), 'OPERATIONS §10 must name the pinned commit and the published fork');
   assert.match(ops, /exercise-media-inventory\.json/);
+});
+
+test('no Supabase runtime dependency is left (ADR 0006): packages, env template, server and client code', () => {
+  const pkg = JSON.parse(read('package.json')) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) assert.doesNotMatch(name, /supabase/i, name);
+  assert.doesNotMatch(read('.env.example'), /^\s*#?\s*(NEXT_PUBLIC_)?SUPABASE_[A-Z_]*=/m, '.env.example still documents a Supabase variable');
+  assert.ok(!existsSync(join(root, 'supabase')), 'the supabase/ directory is gone (db/ replaces it)');
+  for (const file of ['src/server/main.ts', 'src/server/http.ts', 'src/server/onboarding/auth.ts', 'src/web/auth.ts', 'src/web/app.ts', 'src/server/access/feed.ts']) {
+    assert.doesNotMatch(read(file).replace(/^\s*\/\/.*$/gm, ''), /supabase|\/auth\/v1|apikey/i, `${file} still talks to Supabase`);
+  }
+  assert.match(read('neon.ts'), /auth: true/);
+  assert.doesNotMatch(read('neon.ts').replace(/^\s*\/\/.*$/gm, ''), /dataApi/, 'the Data API stays off (ADR 0006 §7)');
 });

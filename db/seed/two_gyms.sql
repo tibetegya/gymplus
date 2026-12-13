@@ -73,3 +73,8 @@ insert into public.transactions (id, gym_id, membership_id, subscription_id, amo
 insert into public.device_registrations (id, gym_id, membership_id, label, device_key_hash, status) values
   ('a4000000-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000004', 'Fixture phone A', 'fixtureDeviceHashA0000004', 'trusted'),
   ('b4000000-0000-4000-8000-000000000004', 'bbbbbbbb-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000004', 'Fixture phone B', 'fixtureDeviceHashB0000004', 'pending');
+
+-- Neon Auth stand-in rows (db/tests/test_shim.sql) for every fixture identity: verified
+-- email, no password, as an email-code sign-up would leave them (ADR 0006 §3).
+insert into neon_auth."user" (id, email, "emailVerified")
+select id, email, true from auth.users on conflict (id) do nothing;

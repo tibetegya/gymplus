@@ -5,7 +5,7 @@ import { describe, test } from 'node:test';
 import { JOIN_TOKEN_PATTERN } from '../../src/domain/onboarding.ts';
 import { GYM_A, GYM_B, U } from '../helpers/db.ts';
 import {
-  APP_ORIGIN, auditFor, createUser, freshDatabase, harness, JWT_SECRET, mintJwt, SLUG_A, SLUG_B, UUID_RE,
+  APP_ORIGIN, auditFor, createUser, freshDatabase, harness, ISSUER, mintJwt, registerIdentity, SLUG_A, SLUG_B, UUID_RE,
 } from '../helpers/onboarding.ts';
 
 const pool = await freshDatabase();
@@ -23,7 +23,7 @@ describe('QR join (happy path)', () => {
     assert.equal(pv.gym.theme.primaryColor, '#10B981');
     assert.doesNotMatch(JSON.stringify(preview.body), UUID_RE, 'preview exposes no internal id');
 
-    // Joining requires a verified Supabase session.
+    // Joining requires a verified Neon Auth session.
     assert.equal((await call('POST', '/api/join', { body: { via: 'qr', token } })).status, 401);
 
     const joiner = await createUser(pool);
@@ -62,6 +62,7 @@ describe('QR join (happy path)', () => {
   test('joining again is idempotent; a pending invitation is accepted with its role', async () => {
     const token = await rotate(U.ownerB, SLUG_B);
     const invitee = await createUser(pool, 'invitee');
+    await registerIdentity(pool, invitee);
     await pool.query(`insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'trainer', 'invited')`, [GYM_B, invitee]);
     const accepted = await call('POST', '/api/join', { as: invitee, body: { via: 'qr', token } });
     assert.equal(accepted.status, 200);
@@ -121,15 +122,17 @@ describe('directory join', () => {
 });
 
 describe('authentication handoff', () => {
-  test('only verified, non-anonymous, unexpired Supabase sessions can join', async () => {
+  test('only verified, non-anonymous, non-banned, unexpired Neon Auth sessions can join', async () => {
     const token = await rotate(U.ownerA, SLUG_A);
     const joiner = await createUser(pool);
     const bad = [
-      mintJwt(joiner, {}, 'wrong-secret-wrong-secret-wrong-secret'),
-      mintJwt(joiner, { iss: 'https://other-project.supabase.invalid/auth/v1' }),
+      mintJwt(joiner, {}, { foreignKey: true }),
+      mintJwt(joiner, { iss: 'https://ep-other-branch.neonauth.invalid' }),
       mintJwt(joiner, { iss: undefined }),
       mintJwt(joiner, { exp: Math.floor(Date.now() / 1000) - 3600 }),
       mintJwt(joiner, { is_anonymous: true }),
+      mintJwt(joiner, { banned: true }),
+      mintJwt(joiner, { emailVerified: false }),
       mintJwt(joiner, { role: 'service_role' }),
       mintJwt(joiner, { aud: 'other' }),
       mintJwt('not-a-uuid'),
@@ -139,11 +142,82 @@ describe('authentication handoff', () => {
       const res = await call('POST', '/api/join', { token: jwt, body: { via: 'qr', token } });
       assert.equal(res.status, 401, jwt);
     }
-    // Legacy HS256 tokens are accepted only because this deployment configures the secret.
-    assert.equal((await call('GET', '/api/me/gyms', { token: mintJwt(joiner, {}, JWT_SECRET) })).status, 200);
-    // A validly signed token for a user that Supabase Auth does not know.
+    // There is no shared-secret path: an HS256 token is refused outright.
+    const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const hs256 = `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc({ iss: ISSUER, aud: ISSUER, sub: joiner, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 600 })}.c2ln`;
+    assert.equal((await call('GET', '/api/me/gyms', { token: hs256 })).status, 401);
+    // A validly signed token for a user that Neon Auth does not know (never registered).
     const ghost = await call('POST', '/api/join', { as: '99999999-0000-4000-8000-000000000999', body: { via: 'qr', token } });
     assert.equal(ghost.status, 401);
+    // ...or that Neon Auth has banned since the token was issued.
+    const banned = await createUser(pool);
+    await pool.query('update neon_auth."user" set banned = true where id = $1', [banned]);
+    assert.equal((await call('POST', '/api/join', { as: banned, body: { via: 'qr', token } })).status, 401);
+    // A real Neon Auth user is registered in auth.users (id only) on first join.
+    assert.equal((await call('POST', '/api/join', { as: joiner, body: { via: 'qr', token } })).status, 201);
+    const registered = await pool.query('select email from auth.users where id = $1', [joiner]);
+    assert.deepEqual(registered.rows, [{ email: null }]);
+  });
+
+  test('an unverified email/password account can neither reach protected routes nor register an identity (pre-hijacking)', async () => {
+    const token = await rotate(U.ownerA, SLUG_A);
+    // Neon Auth issues emailVerified=false for an email/password sign-up nobody has proven.
+    const squatter = await createUser(pool, 'squatter', { unverified: true, password: true });
+    const unverified = mintJwt(squatter, { emailVerified: false });
+    for (const [method, path, gym] of [['GET', '/api/me/gyms'], ['GET', '/api/me/gym', SLUG_A], ['POST', '/api/me/devices', SLUG_A]] as const) {
+      assert.equal((await call(method, path, { token: unverified, gym, body: {} })).status, 401, path);
+    }
+    assert.equal((await call('POST', '/api/join', { token: unverified, body: { via: 'qr', token } })).status, 401);
+    // Later the real owner verifies the address with an email code (Neon Auth flips emailVerified and the
+    // token now says true), but the password credential the squatter planted is still on the account:
+    // register_identity refuses it, so nobody gets a Gymplus identity through that account.
+    await pool.query('update neon_auth."user" set "emailVerified" = true where id = $1', [squatter]);
+    const res = await call('POST', '/api/join', { as: squatter, body: { via: 'qr', token } });
+    assert.deepEqual([res.status, (res.body as { error: string }).error], [401, 'unauthenticated']);
+    assert.equal((await pool.query('select 1 from auth.users where id = $1', [squatter])).rowCount, 0);
+    assert.equal((await pool.query('select 1 from public.profiles where id = $1', [squatter])).rowCount, 0);
+    // Unverified without a password is refused too (register_identity reads the current Neon Auth row).
+    const pending = await createUser(pool, 'pending', { unverified: true });
+    assert.equal((await pool.query<{ ok: boolean }>('select private.register_identity($1) as ok', [pending])).rows[0]!.ok, false);
+  });
+
+  test('an identity banned or deleted in Neon Auth AFTER registration can no longer join or accept an invitation', async () => {
+    const tokenA = await rotate(U.ownerA, SLUG_A);
+    const tokenB = await rotate(U.ownerB, SLUG_B);
+    for (const change of ['update neon_auth."user" set banned = true where id = $1', 'delete from neon_auth."user" where id = $1']) {
+      const user = await createUser(pool, 'later');
+      assert.equal((await call('POST', '/api/join', { as: user, body: { via: 'qr', token: tokenA } })).status, 201);
+      assert.equal((await pool.query('select 1 from auth.users where id = $1', [user])).rowCount, 1, 'registered');
+      await pool.query(`insert into public.gym_memberships (gym_id, user_id, role, status) values ($1, $2, 'trainer', 'invited')`, [GYM_B, user]);
+      await pool.query(change, [user]);
+      // The token was issued before the change and is still within its 15 minutes.
+      const res = await call('POST', '/api/join', { as: user, body: { via: 'qr', token: tokenB } });
+      assert.deepEqual([res.status, (res.body as { error: string }).error], [401, 'unauthenticated'], change);
+      const invite = await pool.query<{ status: string }>('select status from public.gym_memberships where gym_id = $1 and user_id = $2', [GYM_B, user]);
+      assert.deepEqual(invite.rows, [{ status: 'invited' }], 'the invitation was not accepted');
+      // Tenant isolation is untouched: still only the gym A membership is active.
+      const active = await pool.query<{ gym_id: string }>(`select gym_id from public.gym_memberships where user_id = $1 and status = 'active'`, [user]);
+      assert.deepEqual(active.rows, [{ gym_id: GYM_A }]);
+    }
+  });
+
+  test('register_identity is service-only: request roles cannot call it or write auth.users', async () => {
+    const user = await createUser(pool, 'svc');
+    const c = await pool.connect();
+    try {
+      for (const role of ['anon', 'authenticated']) {
+        await c.query('begin');
+        await c.query(`set local role ${role}`);
+        await assert.rejects(c.query('select private.register_identity($1)', [user]), /permission denied/, role);
+        await c.query('rollback');
+        await c.query('begin');
+        await c.query(`set local role ${role}`);
+        await assert.rejects(c.query('insert into auth.users (id) values ($1)', [user]), /permission denied/, role);
+        await c.query('rollback');
+      }
+    } finally {
+      c.release();
+    }
   });
 });
 

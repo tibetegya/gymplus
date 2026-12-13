@@ -1,5 +1,8 @@
-// Runs SQL under the same identity PostgREST/Supabase would use for a request,
-// so Postgres RLS (not application code) is the enforcement point.
+// Runs SQL as the request's database role (anon / authenticated / service_role,
+// created by db/migrations/20261210000000_platform_baseline.sql) with its
+// claims in `request.jwt.claims`, so Postgres RLS (not application code) is the
+// enforcement point. Everything is transaction-local, so this also holds on
+// Neon's pooled (PgBouncer transaction-mode) endpoint.
 import type { ClientBase } from 'pg';
 
 export type Caller =

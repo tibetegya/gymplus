@@ -1,56 +1,68 @@
-// Supabase Auth session for the PWA (client-safe), over the Auth REST API so
-// the shell needs no SDK: one-time code by SMS or email (POST /otp, /verify),
-// magic-link redirects (#access_token=... fragment) and refresh-token renewal.
+// Managed Neon Auth (Better Auth) session for the PWA (client-safe), over its
+// REST routes with credentialed CORS, so the build-free shell needs no SDK
+// (ADR 0006 §4):
+//   * email one-time code: POST /email-otp/send-verification-otp, then
+//     POST /sign-in/email-otp, which sets Neon Auth's own session cookie;
+//   * GET /token turns that cookie into a 15-minute EdDSA JWT, the only thing
+//     the Gymplus server accepts (Bearer). It is re-fetched before expiry.
+// Phone (SMS) sign-in is NOT available: Managed Neon Auth has no phone-first
+// sign-up (ADR 0006 §5, owner decision M-NEON-AUTH pending).
 // The server only ever trusts the verified token's `sub` (ADR 0002 §2); the
 // `sub` decoded here is used solely to partition this phone's local storage.
 
 export interface Session {
   accessToken: string;
-  refreshToken: string | null;
   /** Epoch ms. */
   expiresAt: number;
   userId: string;
 }
 
 export interface AuthConfig {
-  supabaseUrl: string;
-  supabaseAnonKey: string;
+  /** NEON_AUTH_BASE_URL of the branch, e.g. https://ep-….neonauth….aws.neon.tech/neondb/auth */
+  authUrl: string;
+  /** `npm run dev` / browser smoke only: accept `#access_token=` sign-in links. */
+  devLinks?: boolean;
 }
 
 type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-const SESSION_KEY = 'gymplus.session.v1';
+const SESSION_KEY = 'gymplus.session.v2';
+/** The pre-Neon session (access + refresh token). Deleted on sight: it must not outlive the migration. */
+const LEGACY_SESSION_KEY = 'gymplus.session.v1';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Unverified read of the token's `sub` (local partitioning only). */
-export function tokenSubject(token: string): string | null {
+function claims(token: string): { sub?: unknown; exp?: unknown } | null {
   try {
     const payload = token.split('.')[1] ?? '';
-    const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as { sub?: unknown };
-    return typeof json.sub === 'string' && UUID.test(json.sub) ? json.sub.toLowerCase() : null;
+    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as { sub?: unknown; exp?: unknown };
   } catch {
     return null;
   }
 }
 
-function toSession(body: { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown }, now: number): Session | null {
-  if (typeof body.access_token !== 'string') return null;
-  const userId = tokenSubject(body.access_token);
-  if (!userId) return null;
-  const expiresIn = Number(body.expires_in);
-  return {
-    accessToken: body.access_token,
-    refreshToken: typeof body.refresh_token === 'string' && body.refresh_token ? body.refresh_token : null,
-    expiresAt: now + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000,
-    userId,
-  };
+/** Unverified read of the token's `sub` (local partitioning only). */
+export function tokenSubject(token: string): string | null {
+  const sub = claims(token)?.sub;
+  return typeof sub === 'string' && UUID.test(sub) ? sub.toLowerCase() : null;
 }
 
-/** A Supabase magic-link / implicit redirect: `#access_token=...&refresh_token=...&expires_in=...`. */
+function toSession(token: unknown, now: number, expiresIn?: number): Session | null {
+  if (typeof token !== 'string') return null;
+  const userId = tokenSubject(token);
+  if (!userId) return null;
+  const exp = Number(claims(token)?.exp);
+  const expiresAt = expiresIn !== undefined && Number.isFinite(expiresIn) && expiresIn > 0
+    ? now + expiresIn * 1000
+    : Number.isFinite(exp) && exp > 0 ? exp * 1000 : now + 900_000;
+  return { accessToken: token, expiresAt, userId };
+}
+
+/** Dev sign-in link (`npm run dev`): `#access_token=...&expires_in=...`. Only honoured when AuthConfig.devLinks. */
 export function sessionFromFragment(hash: string, now: number = Date.now()): Session | null {
   if (!hash.includes('access_token=')) return null;
   const params = new URLSearchParams(hash.replace(/^#/, ''));
-  return toSession({ access_token: params.get('access_token'), refresh_token: params.get('refresh_token'), expires_in: params.get('expires_in') }, now);
+  const expiresIn = Number(params.get('expires_in'));
+  return toSession(params.get('access_token'), now, Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : undefined);
 }
 
 export function contactKind(contact: string): 'email' | 'phone' | null {
@@ -58,6 +70,8 @@ export function contactKind(contact: string): 'email' | 'phone' | null {
   if (/^\+[1-9]\d{7,14}$/.test(contact)) return 'phone';
   return null;
 }
+
+export const PHONE_SIGN_IN_UNAVAILABLE = 'Sign-in by phone is not available yet. Enter your email address.';
 
 export class AuthClient {
   readonly #config: AuthConfig;
@@ -68,11 +82,12 @@ export class AuthClient {
   #refreshing: Promise<Session | null> | null = null;
 
   constructor(config: AuthConfig, store: KeyValueStore, options: { fetch?: typeof globalThis.fetch; now?: () => number } = {}) {
-    this.#config = config;
+    this.#config = { ...config, authUrl: config.authUrl.replace(/\/+$/, '') };
     this.#store = store;
     this.#fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
     this.#now = options.now ?? Date.now;
     this.#session = null;
+    store.removeItem(LEGACY_SESSION_KEY);
     try {
       const saved = JSON.parse(store.getItem(SESSION_KEY) ?? 'null') as Session | null;
       if (saved && typeof saved.accessToken === 'string' && tokenSubject(saved.accessToken) === saved.userId) this.#session = saved;
@@ -85,43 +100,52 @@ export class AuthClient {
     return this.#session;
   }
 
+  get devLinks(): boolean {
+    return this.#config.devLinks === true;
+  }
+
   setSession(session: Session | null): void {
     this.#session = session;
     if (session) this.#store.setItem(SESSION_KEY, JSON.stringify(session));
     else this.#store.removeItem(SESSION_KEY);
   }
 
-  async #auth(path: string, body: unknown): Promise<Response> {
-    return this.#fetch(`${this.#config.supabaseUrl}/auth/v1${path}`, {
-      method: 'POST',
-      headers: { apikey: this.#config.supabaseAnonKey, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+  // credentials: 'include' carries Neon Auth's own (partitioned, HttpOnly) session cookie; JS never sees it.
+  #auth(path: string, body?: unknown): Promise<Response> {
+    return this.#fetch(`${this.#config.authUrl}${path}`, body === undefined
+      ? { method: 'GET', credentials: 'include' }
+      : { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   }
 
-  /** Sends a one-time code by SMS (E.164 phone) or email. */
+  /** Sends a one-time sign-in code by email. Phone numbers are refused (no SMS sign-in on Neon Auth). */
   async sendCode(contact: string): Promise<void> {
     const kind = contactKind(contact);
-    if (!kind) throw new Error('Enter a phone number like +256700000000 or an email address.');
-    const res = await this.#auth('/otp', { [kind]: contact, create_user: true });
+    if (kind === 'phone') throw new Error(PHONE_SIGN_IN_UNAVAILABLE);
+    if (!kind) throw new Error('Enter your email address, like you@example.com.');
+    const res = await this.#auth('/email-otp/send-verification-otp', { email: contact, type: 'sign-in' });
     if (!res.ok) throw new Error(res.status === 429 ? 'Too many attempts. Wait a minute and try again.' : 'Could not send the code. Try again.');
   }
 
   async verifyCode(contact: string, code: string): Promise<Session> {
-    const kind = contactKind(contact);
-    if (!kind) throw new Error('Enter a phone number or an email address.');
-    const res = await this.#auth('/verify', { type: kind === 'phone' ? 'sms' : 'email', [kind]: contact, token: code.trim() });
-    const session = res.ok ? toSession((await res.json()) as Record<string, unknown>, this.#now()) : null;
+    if (contactKind(contact) !== 'email') throw new Error('Enter your email address.');
+    const res = await this.#auth('/sign-in/email-otp', { email: contact, otp: code.trim() });
+    const session = res.ok ? await this.#fetchToken() : null;
     if (!session) throw new Error('That code is not valid or has expired.');
     this.setSession(session);
     return session;
+  }
+
+  async #fetchToken(): Promise<Session | null> {
+    const res = await this.#auth('/token');
+    if (!res.ok) return null;
+    return toSession(((await res.json()) as { token?: unknown }).token, this.#now());
   }
 
   /** Current access token, refreshed a minute before expiry; null when signed out. */
   async getAccessToken(): Promise<string | null> {
     const s = this.#session;
     if (!s) return null;
-    if (s.expiresAt - 60_000 > this.#now() || !s.refreshToken) return s.accessToken;
+    if (s.expiresAt - 60_000 > this.#now()) return s.accessToken;
     this.#refreshing ??= this.#refresh(s).finally(() => {
       this.#refreshing = null;
     });
@@ -131,7 +155,7 @@ export class AuthClient {
   async #refresh(s: Session): Promise<Session | null> {
     let res: Response;
     try {
-      res = await this.#auth('/token?grant_type=refresh_token', { refresh_token: s.refreshToken });
+      res = await this.#auth('/token');
     } catch {
       return s; // offline: keep the session; the server answers 401 if the token really expired
     }
@@ -139,7 +163,7 @@ export class AuthClient {
       if (res.status >= 400 && res.status < 500) this.setSession(null);
       return res.status >= 500 ? s : null;
     }
-    const next = toSession((await res.json()) as Record<string, unknown>, this.#now());
+    const next = toSession(((await res.json().catch(() => ({}))) as { token?: unknown }).token, this.#now());
     // A refresh can never switch the account on this phone.
     if (!next || next.userId !== s.userId) {
       this.setSession(null);
@@ -149,7 +173,9 @@ export class AuthClient {
     return next;
   }
 
+  /** Forgets the session here and ends the Neon Auth session (best effort when offline). */
   signOut(): void {
     this.setSession(null);
+    void this.#auth('/sign-out', {}).catch(() => undefined);
   }
 }

@@ -55,8 +55,9 @@ export interface ErasureResult {
 /**
  * Removes a member's direct identifiers and ends their access in every gym.
  * `requestRef` is the erasure ticket id (letters, digits, . _ -), never a name.
- * The Supabase Auth identity (email/phone) must be removed separately with the
- * Auth admin API; see docs/runbooks/OPERATIONS.md.
+ * The Neon Auth identity (email, sessions) must be removed separately with
+ * `neon neon-auth user delete <id>`; see docs/runbooks/OPERATIONS.md §7. The
+ * auth.users row holds only the uuid and stays, like the pseudonymous ledgers.
  */
 export async function eraseMemberPersonalData(pool: Pool, userId: string, requestRef: string): Promise<ErasureResult> {
   return withService(pool, async (c) =>

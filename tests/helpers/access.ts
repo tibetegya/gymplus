@@ -6,7 +6,7 @@ import type pg from 'pg';
 import { createAccessApi, mountApis, type AccessApi } from '../../src/server/access/api.ts';
 import type { AccessLimits } from '../../src/server/access/rate-limit.ts';
 import { SecretValue } from '../../src/server/env.ts';
-import { combineVerifiers, createJwksVerifier } from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier } from '../../src/server/onboarding/auth.ts';
 import type { ApiResponse } from '../../src/server/onboarding/api.ts';
 import { APP_ORIGIN, createUser, harness, ISSUER, mintJwt, newDeviceSecret, TEST_JWKS, type CallOptions } from './onboarding.ts';
 
@@ -21,7 +21,7 @@ export function accessHarness(pool: pg.Pool, options: { limits?: Partial<AccessL
   const onboarding = harness(pool);
   const access: AccessApi = createAccessApi({
     pool,
-    verifier: combineVerifiers({ jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }) }),
+    verifier: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
     appOrigin: APP_ORIGIN,
     passKey: PASS_KEY,
     limits: options.limits,

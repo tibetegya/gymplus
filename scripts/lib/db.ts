@@ -71,10 +71,10 @@ const sqlIn = (dir: string): string[] =>
     .sort()
     .map((name) => join(root, dir, name));
 
-export const SHIM_FILE = join(root, 'supabase/tests/supabase_shim.sql');
-export const migrationFiles = (): string[] => sqlIn('supabase/migrations');
-export const seedFiles = (): string[] => sqlIn('supabase/seed');
-export const REHEARSAL_SEED = join(root, 'supabase/pilot/rehearsal_seed.sql');
+export const SHIM_FILE = join(root, 'db/tests/test_shim.sql');
+export const migrationFiles = (): string[] => sqlIn('db/migrations');
+export const seedFiles = (): string[] => sqlIn('db/seed');
+export const REHEARSAL_SEED = join(root, 'db/pilot/rehearsal_seed.sql');
 
 /** The automated-test schema: shim, every migration, every fixture seed, in filename order. */
 export const testSchemaFiles = (): string[] => [SHIM_FILE, ...migrationFiles(), ...seedFiles()];

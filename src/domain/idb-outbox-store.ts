@@ -21,7 +21,7 @@ const SEQ_KEY = 'client_seq';
 
 export interface IdbOutboxStoreOptions {
   /**
-   * Stable, non-secret key for the signed-in user (e.g. a hash of the Supabase
+   * Stable, non-secret key for the signed-in user (e.g. a hash of the Neon Auth
    * user id). Required so that outboxes of different accounts never mix.
    */
   userKey: string;

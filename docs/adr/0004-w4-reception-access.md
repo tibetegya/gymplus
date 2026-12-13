@@ -2,6 +2,7 @@
 
 - Status: proposed (W4, issue #1). Numbered 0004 because W3 owns ADR 0003.
 - Date: 2026-12-11
+- Realtime transport superseded by [ADR 0006](0006-supabase-to-neon-migration.md) (LISTEN/NOTIFY + SSE on Neon); the access decision stands.
 - Builds on: [ADR 0001](0001-w1-foundation-stack-and-tenancy.md) (memberships, entitlements, RLS, audit) and
   [ADR 0002](0002-w2-onboarding-join-theming-devices.md) (auth verifier, tenant selector, trusted devices).
   No W1/W2 table, policy, grant or function is changed.

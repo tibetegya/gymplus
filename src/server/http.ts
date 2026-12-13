@@ -6,7 +6,7 @@
 // Boundaries kept here:
 //   * only src/web and src/domain (client-safe by lint rule) are ever served to
 //     a browser, as type-stripped ES modules; src/server is unreachable;
-//   * /config.json carries public values only (Supabase URL + anon key);
+//   * /config.json carries public values only (the Neon Auth URL);
 //   * /metrics is NOT on this handler: it is served by metricsHandler, which
 //     main.ts binds to loopback only (OPERATIONS §5, M-OBS-WIRING);
 //   * the client address comes from the trusted proxy depth, never from a
@@ -28,8 +28,10 @@ import { createWorkoutApi, WORKOUT_MAX_BODY_BYTES } from './workouts/api.ts';
 import type { ExerciseCatalogProvider } from './workouts/opengym-adapter.ts';
 
 export interface PublicConfig {
-  supabaseUrl: string;
-  supabaseAnonKey: string;
+  /** NEON_AUTH_BASE_URL: the browser signs in against it directly (credentialed CORS, trusted domains). */
+  authUrl: string;
+  /** `npm run dev` only: accept `#access_token=` sign-in links. Never set by main.ts. */
+  devLinks?: boolean;
 }
 
 export interface AppDeps {
@@ -93,10 +95,10 @@ export function createApp(deps: AppDeps) {
   const apiHandler = toNodeHandler(api, { maxBodyBytes: WORKOUT_MAX_BODY_BYTES });
   const streamHandler = instrumentStream(access.streamHandler(deps.feed), obs, { route: RECEPTION_STREAM_ROUTE });
 
-  const supabaseOrigin = new URL(deps.publicConfig.supabaseUrl).origin;
+  const authOrigin = new URL(deps.publicConfig.authUrl).origin;
   const securityHeaders = {
     'content-security-policy': [
-      "default-src 'self'", "script-src 'self'", "style-src 'self'", `connect-src 'self' ${supabaseOrigin}`,
+      "default-src 'self'", "script-src 'self'", "style-src 'self'", `connect-src 'self' ${authOrigin}`,
       // https: covers approved exercise media and gym logos (both validated server-side).
       "img-src 'self' data: https:", "worker-src 'self'", "manifest-src 'self'",
       "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "object-src 'none'",

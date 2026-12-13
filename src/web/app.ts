@@ -1,7 +1,7 @@
 // Gymplus Phase 1 PWA shell (client-safe). A thin client over the merged
 // W2-W4 APIs: it renders what the server decides and never makes a security
 // decision itself. Tenant = the x-gymplus-gym selector among the caller's own
-// memberships; identity = the Supabase access token; device = the per-user
+// memberships; identity = the Neon Auth JWT; device = the per-user
 // device secret kept on this phone (ADR 0002 §6).
 //
 // DOM is built with createElement/textContent only: server data is never
@@ -161,10 +161,10 @@ const btn = (label: string, onclick: (b: HTMLButtonElement) => Promise<void> | v
 };
 
 // ---------------------------------------------------------------------------
-// Sign-in (Supabase one-time code) and join
+// Sign-in (Neon Auth email one-time code) and join
 // ---------------------------------------------------------------------------
 function signInForm(intro: string): HTMLElement {
-  const contact = h('input', { type: 'text', inputmode: 'email', autocomplete: 'username', placeholder: '+256700000000 or you@example.com', 'aria-label': 'Phone or email' });
+  const contact = h('input', { type: 'email', inputmode: 'email', autocomplete: 'email', placeholder: 'you@example.com', 'aria-label': 'Email' });
   const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: '6-digit code', 'aria-label': 'Code', hidden: true });
   const msg = h('div');
   const verify = btn('Sign in', async () => {
@@ -799,13 +799,13 @@ async function boot(): Promise<void> {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => undefined);
   const footer = $('footer');
   footer.replaceChildren(aboutLink(), ' · ', h('a', { href: OPENGYM_FORK.repository, rel: 'noopener' }, 'Source'));
-  const config = (await (await fetch('/config.json')).json()) as { supabaseUrl: string; supabaseAnonKey: string };
+  const config = (await (await fetch('/config.json')).json()) as { authUrl: string; devLinks?: boolean };
   auth = new AuthClient(config, localStorage);
 
-  // Fragments carry secrets (join token, challenge, magic-link session): read them once, then drop them from the URL.
+  // Fragments carry secrets (join token, challenge, dev sign-in link): read them once, then drop them from the URL.
   const hash = location.hash.slice(1);
   let trigger: 'start' | 'sign_in' = 'start';
-  const fromLink = sessionFromFragment(hash);
+  const fromLink = auth.devLinks ? sessionFromFragment(hash) : null;
   if (fromLink) {
     auth.setSession(fromLink);
     trigger = 'sign_in';

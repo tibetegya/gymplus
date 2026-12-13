@@ -1,11 +1,9 @@
 // SERVER-ONLY. The receptionist tablet's view of access decisions.
 //
-// Two transports, one payload (ReceptionEvent, minimum display data only):
-//   * Supabase Realtime: the tablet subscribes to postgres_changes INSERTs on
-//     public.reception_events (it is in the supabase_realtime publication).
-//     Realtime re-checks reception_events_select_staff and the column grants
-//     for every row, so a tablet only ever receives its own gym's events.
-//   * Self-hosted: createReceptionFeed() LISTENs on `gymplus_reception` (the
+// One transport (ReceptionEvent, minimum display data only). Supabase Realtime
+// is gone (ADR 0006 §6): the W4 migration's `supabase_realtime` publication
+// step is a no-op on Neon, and Neon Realtime is not used.
+//   * createReceptionFeed() LISTENs on `gymplus_reception` (the
 //     trigger sends ids only) and re-reads each event under the SUBSCRIBER's
 //     own RLS before delivering it, after re-checking the tablet's role and
 //     trusted device. serveReceptionStream() exposes it as SSE.

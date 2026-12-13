@@ -3,7 +3,7 @@
 // ApiRequest and sends back the ApiResponse.
 //
 // Authorization rules enforced here:
-//   * identity = verified Supabase access token `sub` only;
+//   * identity = verified Neon Auth JWT `sub` only;
 //   * tenant = W1 membership resolution; the `x-gymplus-gym` header (slug) is
 //     only a selector among the caller's own active memberships;
 //   * request bodies are strictly validated: tenant/identity fields such as

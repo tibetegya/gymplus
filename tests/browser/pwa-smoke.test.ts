@@ -24,7 +24,7 @@ import { ACCESS_RECEPTION_COPY } from '../../src/domain/access.ts';
 import { createReceptionFeed, type ReceptionFeed } from '../../src/server/access/feed.ts';
 import { createApp } from '../../src/server/http.ts';
 import { createObservability } from '../../src/server/observability.ts';
-import { combineVerifiers, createJwksVerifier } from '../../src/server/onboarding/auth.ts';
+import { createJwksVerifier } from '../../src/server/onboarding/auth.ts';
 import { PASS_KEY } from '../helpers/access.ts';
 import { U } from '../helpers/db.ts';
 import { createUser, freshDatabase, ISSUER, mintJwt, SLUG_A, TEST_JWKS } from '../helpers/onboarding.ts';
@@ -166,12 +166,13 @@ describe('PWA in a real browser', { skip: CHROME ? false : 'no Chrome/Chromium a
     feed = await createReceptionFeed(db());
     const app = createApp({
       pool: db(), feed,
-      verifier: combineVerifiers({ jwks: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }) }),
+      verifier: createJwksVerifier({ issuer: ISSUER, fetchJwks: async () => TEST_JWKS }),
       appOrigin: 'http://127.0.0.1', // only the challenge fragment of QR URLs is used below
       passKey: PASS_KEY,
       catalog: staticCatalog(),
       obs: createObservability({ sink: () => undefined }),
-      publicConfig: { supabaseUrl: 'https://project.supabase.invalid', supabaseAnonKey: 'anon-test-key' },
+      // Dev sign-in links stand in for the Neon Auth email code (no mailbox in CI).
+      publicConfig: { authUrl: 'https://ep-test.neonauth.invalid/neondb/auth', devLinks: true },
     });
     server = createServer((req, res) => void app.handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

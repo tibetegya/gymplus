@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { migrationFiles, seedFiles } from '../../scripts/lib/db.ts';
-import { checkMigrationFiles } from '../../scripts/lib/migrations.ts';
+import { checkMigrationFiles, MIGRATION_MARKERS, migrationKey } from '../../scripts/lib/migrations.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'gymplus-mig-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -27,11 +27,15 @@ describe('repository migrations', () => {
     assert.deepEqual(checkMigrationFiles(files), []);
   });
 
-  test('W5 sorts last and every unit has exactly one migration in delivery order', () => {
+  test('the Neon platform baseline sorts first, Neon identity last, and every unit has exactly one migration in delivery order', () => {
     const names = migrationFiles().map((f) => f.split('/').pop()!);
     assert.deepEqual(names.map((n) => n.replace(/^\d{14}_/, '').replace(/\.sql$/, '')), [
-      'w1_foundation', 'p1_sales_leads', 'w2_onboarding', 'w3_workouts', 'w4_reception_access', 'w5_pilot_hardening',
+      'platform_baseline', 'w1_foundation', 'p1_sales_leads', 'w2_onboarding', 'w3_workouts', 'w4_reception_access', 'w5_pilot_hardening', 'neon_identity',
     ]);
+  });
+
+  test('every migration has a ledger marker (neon:smoke tells partial from complete)', () => {
+    for (const file of migrationFiles()) assert.ok(MIGRATION_MARKERS[migrationKey(file)], `${file} has no MIGRATION_MARKERS entry`);
   });
 
   test('seeds never create schema (they are fixtures, not migrations)', async () => {
@@ -55,7 +59,7 @@ describe('the checker catches', () => {
     assert.ok(problems.some((p) => p.includes('w9_no_timestamp.sql') && p.includes('name must be')));
   });
 
-  test('a table without RLS or without the Supabase default-privilege revoke', () => {
+  test('a table without RLS or without the default-privilege revoke', () => {
     assert.deepEqual(checkMigrationFiles([file('20270101000000_ok.sql', GOOD_TABLE)]), []);
     const noRls = checkMigrationFiles([file('20270101000001_no_rls.sql', 'create table public.x (id int);\nrevoke all on public.x from public, anon;')]);
     assert.match(noRls[0]!.problem, /enable row level security/);

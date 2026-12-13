@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import pg from 'pg';
 import { createReceptionFeed } from './access/feed.ts';
 import { loadPassKey } from './access/config.ts';
-import { assertServerRuntime, ServerOnlyError } from './env.ts';
+import { assertServerRuntime, loadServerEnv, ServerOnlyError } from './env.ts';
 import { createApp } from './http.ts';
 import { createObservability } from './observability.ts';
 import { loadAuthVerifier } from './onboarding/auth.ts';
@@ -27,11 +27,11 @@ export function readConfig(env: Record<string, string | undefined> = process.env
   if (!appOrigin.startsWith('https://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(appOrigin)) {
     throw new ServerOnlyError('APP_ORIGIN must be https (http only for localhost)');
   }
+  const server = loadServerEnv(env);
   return {
-    databaseUrl: need('GYMPLUS_DATABASE_URL'),
-    supabaseUrl: need('SUPABASE_URL').replace(/\/+$/, ''),
-    // Public by design (Supabase anon key): the browser uses it for Auth sign-in only.
-    supabaseAnonKey: env.SUPABASE_ANON_KEY?.trim() || need('NEXT_PUBLIC_SUPABASE_ANON_KEY'),
+    databaseUrl: server.databaseUrl,
+    // Public by design: the browser signs in against Neon Auth directly (ADR 0006 §4).
+    neonAuthBaseUrl: server.neonAuthBaseUrl,
     appOrigin,
     host: env.HOST ?? '0.0.0.0',
     port: int('PORT', 8080),
@@ -50,17 +50,17 @@ export function catalogFromEnv(env: Record<string, string | undefined> = process
 async function main(): Promise<void> {
   const config = readConfig();
   const obs = createObservability();
-  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+  const pool = new pg.Pool({ connectionString: config.databaseUrl.reveal(), max: 10 });
   pool.on('error', obs.unexpectedError('pool'));
-  // LISTEN needs a direct or session-mode connection (not a transaction pooler).
+  // LISTEN needs a direct Neon endpoint (not the -pooler host: PgBouncer runs in transaction mode).
   const feed = await createReceptionFeed(pool, obs.unexpectedError('feed'));
   const app = createApp({
     pool, feed, obs,
-    verifier: loadAuthVerifier(),
+    verifier: loadAuthVerifier({ NEON_AUTH_BASE_URL: config.neonAuthBaseUrl }),
     appOrigin: config.appOrigin,
     passKey: loadPassKey(),
     catalog: catalogFromEnv(),
-    publicConfig: { supabaseUrl: config.supabaseUrl, supabaseAnonKey: config.supabaseAnonKey },
+    publicConfig: { authUrl: config.neonAuthBaseUrl },
     trustedProxyHops: config.trustedProxyHops,
   });
   const server = createServer((req, res) => void app.handler(req, res));

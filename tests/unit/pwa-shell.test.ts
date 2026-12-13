@@ -1,5 +1,5 @@
 // PWA shell units: the W3 flush triggers (M-OUTBOX-TRIGGERS), durable storage
-// request, the Supabase Auth session client, and the service worker precache.
+// request, the Neon Auth session client, and the service worker precache.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { openUserOutbox, outboxUserKey, startOutboxSync, type FlushTrigger } fro
 
 const root = new URL('../..', import.meta.url).pathname;
 const USER = '0f000000-0000-4000-8000-000000000001';
-const jwt = (sub: string) => `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`;
+const jwt = (sub: string, exp?: number) => `h.${Buffer.from(JSON.stringify({ sub, exp })).toString('base64url')}.s`;
 
 function acceptingTransport(): SyncTransport & { pushes: number } {
   const t = {
@@ -116,15 +116,16 @@ test('the durable outbox is per user, in IndexedDB, and asks for persistent stor
   }
 });
 
-test('auth: magic-link fragment, contact kinds and unverified sub decoding', () => {
-  const s = sessionFromFragment(`#access_token=${jwt(USER)}&refresh_token=r1&expires_in=60&token_type=bearer`, 1000);
-  assert.deepEqual(s, { accessToken: jwt(USER), refreshToken: 'r1', expiresAt: 61_000, userId: USER });
+test('auth: dev sign-in fragment, contact kinds and unverified sub decoding', () => {
+  const s = sessionFromFragment(`#access_token=${jwt(USER)}&expires_in=60`, 1000);
+  assert.deepEqual(s, { accessToken: jwt(USER), expiresAt: 61_000, userId: USER });
   assert.equal(sessionFromFragment('#gpj_abc'), null);
   assert.equal(sessionFromFragment(`#access_token=${jwt('not-a-uuid')}`), null);
   assert.equal(tokenSubject('garbage'), null);
   assert.equal(contactKind('+256700000001'), 'phone');
   assert.equal(contactKind('a@b.co'), 'email');
   assert.equal(contactKind('0700000001'), null);
+  assert.equal(new AuthClient({ authUrl: 'https://n' }, memoryStorage()).devLinks, false, 'production config never honours sign-in links');
 });
 
 function memoryStorage() {
@@ -132,49 +133,71 @@ function memoryStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
 }
 
-test('auth: one-time code by SMS or email goes to the Supabase Auth REST API with the anon key only', async () => {
-  const calls: { url: string; body: Record<string, unknown>; apikey: string | null }[] = [];
+test('auth: email one-time code goes to Neon Auth with its own cookie (credentials: include), then /token; phone sign-in is refused', async () => {
+  const calls: { url: string; method: string; body: unknown; credentials: RequestCredentials | undefined; headers: Headers }[] = [];
+  const exp = 1_900_000;
+  const token = jwt(USER, exp);
   const fetchStub = (async (url: string, init: RequestInit) => {
-    calls.push({ url, body: JSON.parse(String(init.body)), apikey: new Headers(init.headers).get('apikey') });
-    if (url.endsWith('/verify')) return new Response(JSON.stringify({ access_token: jwt(USER), refresh_token: 'r', expires_in: 3600 }), { status: 200 });
+    calls.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(String(init.body)) : undefined, credentials: init.credentials, headers: new Headers(init.headers) });
+    if (url.endsWith('/token')) return new Response(JSON.stringify({ token }), { status: 200 });
     return new Response('{}', { status: 200 });
   }) as typeof fetch;
   const store = memoryStorage();
-  const auth = new AuthClient({ supabaseUrl: 'https://p.supabase.co', supabaseAnonKey: 'anon' }, store, { fetch: fetchStub, now: () => 0 });
-  await auth.sendCode('+256700000001');
-  await auth.verifyCode('+256700000001', ' 123456 ');
+  // A phone that still holds a Supabase-era session (access + refresh token).
+  store.setItem('gymplus.session.v1', JSON.stringify({ accessToken: jwt(USER), refreshToken: 'supabase-refresh', expiresAt: 9e15, userId: USER }));
+  const auth = new AuthClient({ authUrl: 'https://ep-x.neonauth.invalid/neondb/auth/' }, store, { fetch: fetchStub, now: () => 0 });
+  assert.equal(auth.session, null, 'a Supabase-era session is never used');
+  assert.equal(store.getItem('gymplus.session.v1'), null, 'and is deleted, refresh token included');
+  await assert.rejects(auth.sendCode('+256700000001'), /phone is not available/);
   await auth.sendCode('a@b.co');
-  assert.deepEqual(calls.map((c) => [c.url, c.body, c.apikey]), [
-    ['https://p.supabase.co/auth/v1/otp', { phone: '+256700000001', create_user: true }, 'anon'],
-    ['https://p.supabase.co/auth/v1/verify', { type: 'sms', phone: '+256700000001', token: '123456' }, 'anon'],
-    ['https://p.supabase.co/auth/v1/otp', { email: 'a@b.co', create_user: true }, 'anon'],
+  await auth.verifyCode('a@b.co', ' 123456 ');
+  const base = 'https://ep-x.neonauth.invalid/neondb/auth';
+  assert.deepEqual(calls.map((c) => [c.method, c.url, c.body, c.credentials]), [
+    ['POST', `${base}/email-otp/send-verification-otp`, { email: 'a@b.co', type: 'sign-in' }, 'include'],
+    ['POST', `${base}/sign-in/email-otp`, { email: 'a@b.co', otp: '123456' }, 'include'],
+    ['GET', `${base}/token`, undefined, 'include'],
   ]);
-  assert.equal(auth.session?.userId, USER);
-  assert.equal(new AuthClient({ supabaseUrl: 'x', supabaseAnonKey: 'y' }, store).session?.userId, USER, 'session restored after reload');
-  await assert.rejects(auth.sendCode('0700'), /phone number/);
+  assert.ok(calls.every((c) => !c.headers.has('authorization') && !c.headers.has('apikey')), 'no keys are sent to Neon Auth');
+  assert.deepEqual(auth.session, { accessToken: token, expiresAt: exp * 1000, userId: USER });
+  assert.equal(new AuthClient({ authUrl: 'x' }, store).session?.userId, USER, 'session restored after reload');
+  await assert.rejects(auth.sendCode('0700'), /email address/);
+  auth.signOut();
+  assert.equal(auth.session, null);
+  assert.deepEqual(calls.at(-1) && [calls.at(-1)!.method, calls.at(-1)!.url, calls.at(-1)!.credentials], ['POST', `${base}/sign-out`, 'include']);
+});
+
+test('auth: a rejected code never creates a session', async () => {
+  const auth = new AuthClient({ authUrl: 'https://n' }, memoryStorage(), {
+    fetch: (async () => new Response('{"code":"INVALID_OTP"}', { status: 400 })) as typeof fetch,
+  });
+  await assert.rejects(auth.verifyCode('a@b.co', '000000'), /not valid or has expired/);
+  assert.equal(auth.session, null);
 });
 
 test('auth: refresh before expiry; a rejected refresh or a different account signs out; offline keeps the session', async () => {
   const OTHER = '0f000000-0000-4000-8000-000000000009';
   let now = 0;
-  let answer: () => Response | Promise<Response> = () => new Response(JSON.stringify({ access_token: jwt(USER) + 'x', refresh_token: 'r2', expires_in: 3600 }));
-  const auth = new AuthClient({ supabaseUrl: 'https://p', supabaseAnonKey: 'a' }, memoryStorage(), { fetch: (async () => answer()) as typeof fetch, now: () => now });
-  auth.setSession({ accessToken: jwt(USER), refreshToken: 'r1', expiresAt: 100_000, userId: USER });
-  assert.equal(await auth.getAccessToken(), jwt(USER), 'fresh token used as is');
+  let answer: () => Response | Promise<Response> = () => new Response(JSON.stringify({ token: jwt(USER, 4000) }));
+  const auth = new AuthClient({ authUrl: 'https://n' }, memoryStorage(), { fetch: (async () => answer()) as typeof fetch, now: () => now });
+  auth.setSession({ accessToken: jwt(USER, 100), expiresAt: 100_000, userId: USER });
+  assert.equal(await auth.getAccessToken(), jwt(USER, 100), 'fresh token used as is');
   now = 50_000;
-  assert.equal(await auth.getAccessToken(), `${jwt(USER)}x`, 'refreshed within a minute of expiry');
+  assert.equal(await auth.getAccessToken(), jwt(USER, 4000), 'refreshed within a minute of expiry');
 
   now = 4_000_000;
   answer = () => { throw new TypeError('offline'); };
-  assert.equal(await auth.getAccessToken(), `${jwt(USER)}x`, 'offline: keep the session');
+  assert.equal(await auth.getAccessToken(), jwt(USER, 4000), 'offline: keep the session');
 
-  answer = () => new Response(JSON.stringify({ access_token: jwt(OTHER), refresh_token: 'r3' }));
+  answer = () => new Response('oops', { status: 503 });
+  assert.equal(await auth.getAccessToken(), jwt(USER, 4000), 'Neon Auth outage: keep the session');
+
+  answer = () => new Response(JSON.stringify({ token: jwt(OTHER, 9000) }));
   assert.equal(await auth.getAccessToken(), null, 'a refresh can never switch the account');
   assert.equal(auth.session, null);
 
-  auth.setSession({ accessToken: jwt(USER), refreshToken: 'r1', expiresAt: 0, userId: USER });
-  answer = () => new Response('{"error":"invalid_grant"}', { status: 400 });
-  assert.equal(await auth.getAccessToken(), null);
+  auth.setSession({ accessToken: jwt(USER, 0), expiresAt: 0, userId: USER });
+  answer = () => new Response('{"code":"UNAUTHORIZED"}', { status: 401 });
+  assert.equal(await auth.getAccessToken(), null, 'Neon Auth session gone: signed out');
   assert.equal(auth.session, null);
 });
 

@@ -4,7 +4,7 @@
 // by side (see mountApis) in Next.js route handlers or node:http.
 //
 // Authorization rules enforced here:
-//   * identity = verified Supabase access token `sub` (W2 AuthVerifier);
+//   * identity = verified Neon Auth JWT `sub` (W2 AuthVerifier);
 //   * tenant = W1/W2 membership resolution; for check-in the CHALLENGE names
 //     the gym and the decision function refuses any other tenant;
 //   * tablet routes need an owner/admin/staff membership AND a trusted W2
